@@ -19,6 +19,9 @@ The startup log says which file was used.
 - `DOWNLOAD_PATH`: Download folder used by the fallback downloader.
 - `DB_PATH`: SQLite database path. Defaults to `music_automation.db`. A relative path belongs to the folder of `.env`.
 - `LOG_FILE`: Log file. Defaults to `lyra.log` next to the database.
+- `RECOMMENDATIONS_PER_RUN`: How many ListenBrainz recommendations a run reads, best first. Defaults
+  to `50`; ListenBrainz offers up to 1000. More means more new artists, and Lidarr searches for the
+  whole discography of each.
 - `MAX_ARTISTS_PER_RUN`: Maximum number of artists to add per session.
 - `FALLBACK_HOURS`: How long a track may wait for an album Lidarr is downloading, or for an artist
   Lidarr could not be given. Defaults to `24`; `0` never waits. A track Lidarr is not downloading
@@ -43,6 +46,7 @@ METADATA_PROFILE_ID=1
 LIDARR_ROOT_FOLDER_PATH=/music
 LIBRARY_PATH=/mnt/Storage2/data/media/Music:/mnt/Storage1/data/media/Music
 DOWNLOAD_PATH=/DATA/Downloads
+RECOMMENDATIONS_PER_RUN=50
 MAX_ARTISTS_PER_RUN=5
 FALLBACK_HOURS=24
 FALLBACK_MAX_ATTEMPTS=5

@@ -80,7 +80,7 @@ class ApplicationOrchestrator:
         # Artists of the current run whose state in Lidarr is not known yet.
         self.held_artists: Set[str] = set()
 
-    def _add_artist_to_lidarr(self, artist: CreditedArtist, dry_run: bool) -> bool:
+    def _add_artist_to_lidarr(self, artist: CreditedArtist, dry_run: bool) -> Optional[str]:
         """
         Add one artist to Lidarr, or report the add a dry run would make.
 
@@ -92,12 +92,12 @@ class ApplicationOrchestrator:
             dry_run: If True, log the intended add and stop
 
         Returns:
-            True if the artist was added, or would have been
+            The artist's name in Lidarr if it was added, or would have been
         """
         if dry_run:
             logger.info(f"[DRY RUN] would add '{artist.name}' to Lidarr")
-            return True
-        return bool(self.lidarr_client.add_artist(artist.name, artist_mbid=artist.mbid))
+            return artist.name
+        return self.lidarr_client.add_artist(artist.name, artist_mbid=artist.mbid)
 
     def add_artists_from_recommendations(
         self,
@@ -140,7 +140,10 @@ class ApplicationOrchestrator:
             logger.info("No recommendations found from ListenBrainz")
             return 0
 
-        known_artists = {name.lower() for name in self.lidarr_client.get_existing_artists()}
+        # A recording credits an artist under any name ("Kenshi Yonezu"), and
+        # Lidarr has one ("米津玄師"). Its name is the one the library uses.
+        lidarr_names = self.lidarr_client.get_existing_artists()
+        known_artists = {name.lower() for name in lidarr_names.values()}
         known_artists |= {name.lower() for name in self.state_manager.get_tracked_artists()}
 
         added_count = 0
@@ -150,12 +153,12 @@ class ApplicationOrchestrator:
                 break
 
             title = recommendation.title
-            main_artist = recommendation.artists[0].name
-            if main_artist.lower() == "various artists":
+            main = recommendation.artists[0]
+            if main.name.lower() == "various artists":
                 continue
 
             for artist in recommendation.artists:
-                if artist.name.lower() in known_artists:
+                if artist.mbid in lidarr_names or artist.name.lower() in known_artists:
                     logger.debug(f"Artist '{artist.name}' already in Lidarr or tracked")
                     continue
                 if added_count >= limit:
@@ -171,15 +174,18 @@ class ApplicationOrchestrator:
                     self.held_artists.add(artist.name)
                     continue
                 if added:
-                    self.held_artists.add(artist.name)
+                    if artist.mbid:
+                        lidarr_names[artist.mbid] = added
+                    self.held_artists.add(added)
                     self.state_manager.add_artist(
-                        artist.name,
+                        added,
                         recommended_tracks=[r.title for r in recommendations if artist in r.artists]
                     )
                     added_count += 1
 
             # One recording is one track, tracked under its main artist. Tracking
             # it under every credited artist downloaded a collaboration twice.
+            main_artist = lidarr_names.get(main.mbid or "", main.name)
             if self.state_manager.track_exists(
                 artist=main_artist, title=title, recording_mbid=recommendation.recording_mbid
             ):

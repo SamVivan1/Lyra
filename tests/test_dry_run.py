@@ -220,7 +220,7 @@ def test_orchestrator_dry_run_skips_lidarr_and_writes_nothing(db, monkeypatch):
         Recommendation("rec-2", "Song 2", (CreditedArtist("Artist A", "mbid-a"),)),
     ]
     orch.lidarr_client = MagicMock()
-    orch.lidarr_client.get_existing_artists.return_value = []
+    orch.lidarr_client.get_existing_artists.return_value = {}
 
     added = orch.add_artists_from_recommendations(limit=5, dry_run=True)
 
@@ -240,7 +240,7 @@ def test_orchestrator_store_is_dry_without_the_call_flag(db, monkeypatch):
         Recommendation("rec-1", "Song 1", (CreditedArtist("Artist A", "mbid-a"),))
     ]
     orch.lidarr_client = MagicMock()
-    orch.lidarr_client.get_existing_artists.return_value = []
+    orch.lidarr_client.get_existing_artists.return_value = {}
 
     assert orch.add_artists_from_recommendations(limit=5) == 1
 
@@ -354,8 +354,8 @@ def test_orchestrator_wet_run_still_writes_and_adds(db, monkeypatch):
         Recommendation("rec-1", "Song 1", (CreditedArtist("Artist A", "mbid-a"),))
     ]
     orch.lidarr_client = MagicMock()
-    orch.lidarr_client.get_existing_artists.return_value = []
-    orch.lidarr_client.add_artist.return_value = True
+    orch.lidarr_client.get_existing_artists.return_value = {}
+    orch.lidarr_client.add_artist.return_value = "Artist A"
 
     assert orch.add_artists_from_recommendations(limit=5) == 1
 

@@ -27,9 +27,9 @@ def test_add_artist_payload(mock_post, mock_get):
     mock_post.return_value = mock_post_response
 
     client = LidarrClient(url="http://mock-lidarr:8686", api_key="mock-api-key")
-    success = client.add_artist("AUDREY NUNA")
+    name = client.add_artist("AUDREY NUNA")
 
-    assert success is True
+    assert name == "AUDREY NUNA"
 
     _, kwargs = mock_post.call_args
     payload = kwargs["json"]
@@ -69,12 +69,12 @@ def test_add_artist_refuses_a_lookup_without_the_requested_name(monkeypatch):
     """Lidarr's search is fuzzy; its first hit can be an unrelated artist."""
     client, posted = _client_with_lookup(monkeypatch, "Totally Different")
 
-    assert client.add_artist("Obscure One") is False
+    assert client.add_artist("Obscure One") is None
     assert posted == []
 
 
 def test_add_artist_picks_the_matching_name_over_the_first_result(monkeypatch):
     client, posted = _client_with_lookup(monkeypatch, "Muse Tribute Band", "Muse")
 
-    assert client.add_artist("muse ") is True
+    assert client.add_artist("muse ") == "Muse"
     assert posted == ["Muse"]

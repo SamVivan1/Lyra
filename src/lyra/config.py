@@ -111,6 +111,7 @@ class Config:
         return cls.parse_library_paths(cls.LIBRARY_PATH)
 
     # Application Configuration
+    RECOMMENDATIONS_PER_RUN: int = _number("RECOMMENDATIONS_PER_RUN", 50, int)
     MAX_ARTISTS_PER_RUN: int = _number("MAX_ARTISTS_PER_RUN", 5, int)
     FALLBACK_HOURS: int = _number("FALLBACK_HOURS", 24, int)
     FALLBACK_MAX_ATTEMPTS: int = _number("FALLBACK_MAX_ATTEMPTS", 5, int)

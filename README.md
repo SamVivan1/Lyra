@@ -97,6 +97,7 @@ Settings come from environment variables or `.env`. These matter most:
 | `LIDARR_URL` | `http://localhost:8686` | Address of Lidarr |
 | `LIDARR_ROOT_FOLDER_PATH` | `/music` | Music folder as Lidarr sees it |
 | `LIBRARY_PATH` | set this | Your music folders as Lyra sees them. Downloads go to the first one that exists |
+| `RECOMMENDATIONS_PER_RUN` | `50` | How many recommendations a run reads, best first |
 | `MAX_ARTISTS_PER_RUN` | `5` | Most artists added in one run |
 | `FALLBACK_HOURS` | `24` | Longest wait for Lidarr before YouTube is used |
 | `FALLBACK_MAX_PER_RUN` | `10` | Most downloads tried in one run |
