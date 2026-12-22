@@ -12,6 +12,7 @@ Lyra is self-hosted music automation for a homelab. It turns your [ListenBrainz]
 - **Hands-off:** runs once or in a loop, and keeps its state in SQLite.
 - **Lidarr first:** a track whose album Lidarr is downloading waits for it, up to a limit you set.
 - **Careful retries:** failed downloads are tried again with growing pauses. A run stops when YouTube blocks it.
+- **The right song:** a video has to match the artist, the title and the length. Live versions, covers and whole albums are refused.
 - **No duplicates:** the local library is indexed, so tracks you own are skipped.
 - **Tagged files:** downloads are MP3 with artist and title tags.
 - **Interactive mode:** search or paste a link, check the MusicBrainz tags, and download.
@@ -121,7 +122,7 @@ lyra --interactive    # download by hand
 | `--log-level LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
 | `--repair-db` | Back up the database, replace it with an empty one, and exit |
 
-A single run exits with 1 when ListenBrainz or Lidarr cannot be reached.
+A single run exits with 1 when ListenBrainz, Lidarr or YouTube cannot be reached, or the library is missing.
 
 ### Interactive mode
 
@@ -140,8 +141,10 @@ docker compose run --rm music-automation python -m lyra --interactive
 | Problem | What to do |
 | --- | --- |
 | YouTube asks to confirm you are not a bot | Put a `cookies.txt` exported from your browser in `data/`. It holds your login, so keep it private |
+| The container is `unhealthy` | The last run failed. The reason is in the log; the next successful run clears it |
 | Every download fails | Update yt-dlp: `docker compose build --no-cache --pull`, then `docker compose up -d` |
 | "None of the indexed files ... exists" | The music disk is not mounted. If you emptied the library on purpose, run `lyra --rescan` |
+| "no matching video" for a track | No search result fits it. Download it by hand with `lyra --interactive` |
 | Lidarr cannot see the files | Compare `LIDARR_ROOT_FOLDER_PATH` with `LIBRARY_PATH`; they must be the same folder |
 
 The log is `lyra.log` next to the database (`data/lyra.log` with Docker).

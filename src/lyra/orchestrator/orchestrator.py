@@ -196,18 +196,22 @@ class ApplicationOrchestrator:
         )
         return added_count
 
-    def run_fallback(self, dry_run: bool = False) -> None:
+    def run_fallback(self, dry_run: bool = False) -> bool:
         """
         Execute fallback download orchestration.
         
         Args:
             dry_run: If True, don't perform actual downloads
 
+        Returns:
+            False when an outage stopped the run, see FallbackOrchestrator
+
         Raises:
             APIError: When Lidarr cannot be asked what it is downloading
         """
         self.fallback_orchestrator.lidarr_client = self.lidarr_client
-        self.fallback_orchestrator.run_fallback(
+        self.fallback_orchestrator.musicbrainz_client = self.lb_client.musicbrainz
+        return self.fallback_orchestrator.run_fallback(
             dry_run=dry_run or self.dry_run, held_artists=self.held_artists
         )
 

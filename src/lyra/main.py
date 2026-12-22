@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from . import health
 from .api.base import APIError
 from .config import Config
 from .database.connection import DatabaseConnection
@@ -339,7 +340,7 @@ Examples:
 
     # Define job function
     def run_job() -> bool:
-        """Run orchestration job. Return False when a service could not be asked."""
+        """Run orchestration job. Return False when a step could not do its work."""
         nonlocal force_rescan
         # Indexed on every run, not once at startup: in loop mode the files
         # Lidarr adds later must be known before the fallback decides.
@@ -360,7 +361,9 @@ Examples:
         for step in steps:
             # ListenBrainz being down is no reason to skip the fallback.
             try:
-                step()
+                # ``is False``: the other step returns a count, and 0 is no failure.
+                if step() is False:
+                    succeeded = False
             except APIError as e:
                 logger.error(f"Stopped this step: {e}")
                 succeeded = False
@@ -369,12 +372,17 @@ Examples:
     # Loop mode
     if args.loop:
         logger.info(f"Running in loop mode, interval: {args.interval} seconds")
+        if not args.dry_run:
+            health.clear()
         while True:
+            succeeded = False
             try:
-                run_job()
+                succeeded = run_job()
             except Exception as e:
                 logger.error(f"Error in job execution: {e}", exc_info=True)
-            
+            if not args.dry_run:
+                health.record(succeeded)
+
             logger.info(f"Next run in {args.interval} seconds...")
             time.sleep(args.interval)
     else:

@@ -15,6 +15,7 @@ Read `PLAN.md` for the current status and the next step.
 
 - `src/lyra/main.py`: argument parsing and mode dispatch
 - `src/lyra/config.py`: settings from the environment and `.env`
+- `src/lyra/health.py`: result of the last loop job, read by the Docker health check
 - `src/lyra/api/`: ListenBrainz, MusicBrainz and Lidarr clients
 - `src/lyra/database/`: connection, migrations, repair, library index, tracked tracks
 - `src/lyra/downloader/`: `yt-dlp` wrapper, tagging, fallback run

@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional
 from ..config import Config
 from ..database.library_scanner import AUDIO_EXTENSIONS, STAGING_PREFIX
 from .metadata_handler import MetadataHandler
+from .search_match import choose_result
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ logger = logging.getLogger(__name__)
 DOWNLOAD_TIMEOUT_S = 900
 SEARCH_TIMEOUT_S = 120
 INFO_TIMEOUT_S = 60
+
+# How many search results are compared with the wanted track.
+SEARCH_CANDIDATES = 10
 
 # yt-dlp errors that say nothing about the track: YouTube refuses this address,
 # or the network is down.
@@ -206,20 +210,63 @@ class Downloader:
         titles |= {re.sub(r"^(\d{1,2}-)?\d{2}[\s._-]+(?=.)", "", title) for title in titles}
         return {cls._comparable(title) for title in titles}
 
-    def download_track(self, artist: str, track: str, dry_run: bool = False) -> bool:
+    def download_track(
+        self, artist: str, track: str, dry_run: bool = False, length_s: Optional[float] = None
+    ) -> bool:
         """
-        Download track from YouTube (automated).
+        Find a track on YouTube and download it (automated).
+
+        Nobody looks at the result, so only a video that fits the track is
+        taken. No file is better than the wrong one, which would complete the
+        track.
         
         Args:
             artist: Artist name
             track: Track name
             dry_run: If True, don't actually download (or-ed with the store flag)
+            length_s: Length of the recording in seconds, if known
             
         Returns:
             True if successfully downloaded or already exists
         """
-        query = f"ytsearch1:{artist} {track} official audio"
-        return self.download_manual(query, artist, track, dry_run=dry_run)
+        if self._needs_no_download(artist, track, dry_run):
+            return True
+
+        results = self.get_search_results(f"{artist} {track} official audio", limit=SEARCH_CANDIDATES)
+        match = choose_result(results, artist, track, length_s)
+        if match is None:
+            if self.last_error is None:
+                self.last_error = f"no matching video among {len(results)} search results"
+                logger.warning(f"{self.last_error} for '{artist} - {track}'")
+            return False
+
+        logger.info(f"Chose '{match['title']}' by {match['uploader']} ({match['duration']}): {match['url']}")
+        return self._download(match["url"], artist, track)
+
+    def _needs_no_download(self, artist: str, title: str, dry_run: bool) -> bool:
+        """
+        Clear the state of the last download and check whether to start one.
+
+        Args:
+            artist: Artist name
+            title: Track title
+            dry_run: If True, don't actually download (or-ed with the store flag)
+
+        Returns:
+            True if the track exists already or this is a dry run
+        """
+        # Cleared before any early return: a skipped track must not be recorded
+        # with the file of the one before it.
+        self.last_downloaded_path = None
+        self.last_error = None
+
+        if self._track_exists(artist, title):
+            logger.info(f"Track '{artist} - {title}' already exists. Skipping.")
+            return True
+        if dry_run or self.dry_run:
+            logger.info(f"[DRY RUN] Would download: '{artist} - {title}'")
+            return True
+        return False
 
     def _get_yt_dlp_base_cmd(self) -> List[str]:
         """
@@ -368,20 +415,43 @@ class Downloader:
         Returns:
             True if successful, False otherwise
         """
-        dry_run = dry_run or self.dry_run
-        # Cleared before any early return: a skipped track must not be recorded
-        # with the file of the one before it.
-        self.last_downloaded_path = None
-        self.last_error = None
-
-        if self._track_exists(artist, title):
-            logger.info(f"Track '{artist} - {title}' already exists. Skipping.")
+        if self._needs_no_download(artist, title, dry_run):
             return True
+        return self._download(
+            query_or_url,
+            artist,
+            title,
+            on_progress,
+            album=album,
+            album_artist=album_artist,
+            year=year,
+            release_date=release_date,
+            track_number=track_number
+        )
 
-        if dry_run:
-            logger.info(f"[DRY RUN] Would download: '{artist} - {title}'")
-            return True
+    def _download(
+        self,
+        query_or_url: str,
+        artist: str,
+        title: str,
+        on_progress: Optional[ProgressCallback] = None,
+        album: Optional[str] = None,
+        **tags: Any
+    ) -> bool:
+        """
+        Download into the library, through a staging folder.
 
+        Args:
+            query_or_url: YouTube URL or search query
+            artist: Artist name
+            title: Track title
+            on_progress: Called with every progress report (optional)
+            album: Album name (optional)
+            **tags: The other tags, passed on to the metadata handler
+
+        Returns:
+            True if successful, False otherwise
+        """
         staging_folder: Optional[str] = None
         try:
             if album:
@@ -397,10 +467,7 @@ class Downloader:
                 title,
                 on_progress,
                 album=album,
-                album_artist=album_artist,
-                year=year,
-                release_date=release_date,
-                track_number=track_number
+                **tags
             )
         except OSError as e:
             self.last_error = f"Could not write to the library: {e}"
@@ -621,6 +688,7 @@ class Downloader:
                         'title': data.get('title', 'Unknown Title'),
                         'uploader': data.get('uploader') or data.get('channel', 'Unknown'),
                         'duration': data.get('duration_string') or str(data.get('duration', 'N/A')),
+                        'seconds': data.get('duration'),
                         'url': url
                     })
                 except json.JSONDecodeError:
@@ -630,6 +698,10 @@ class Downloader:
                 self.last_error = result.stderr.strip() or f"yt-dlp exited with code {result.returncode}"
                 logger.error(f"Search failed: {self.last_error}")
             return results
+        except subprocess.TimeoutExpired:
+            self.last_error = f"YouTube search timed out after {SEARCH_TIMEOUT_S} s"
+            logger.error(self.last_error)
+            return []
         except Exception as e:
             self.last_error = str(e)
             logger.error(f"Search failed: {e}")

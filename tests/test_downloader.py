@@ -17,6 +17,8 @@ from lyra.database.track_manager import TrackStateManager
 from lyra.downloader.downloader import Downloader
 from lyra.downloader.fallback_orchestrator import FallbackOrchestrator
 
+from .yt_search import search_answer
+
 # An mp3 tag without entries: the least that takes tags.
 EMPTY_TAG = b"ID3\x04\x00\x00\x00\x00\x00\x00"
 
@@ -33,6 +35,8 @@ def _yt_dlp_finds_nothing(command, **kwargs):
 
 def _yt_dlp_writes_the_file(command, **kwargs):
     """A successful run: the output template is expanded and the mp3 written."""
+    if (found := search_answer(command)) is not None:
+        return found
     template = command[command.index("--output") + 1]
     path = template % {"ext": "mp3"}
     with open(path, "wb") as file:
@@ -80,6 +84,8 @@ def test_a_file_yt_dlp_named_differently_is_still_a_success(tmp_path, monkeypatc
     renamed = tmp_path / "Artist" / "home" / "app.mp3"
 
     def run(command, **kwargs):
+        if (found := search_answer(command)) is not None:
+            return found
         _touch(renamed)
         renamed.write_bytes(EMPTY_TAG)
         reported = f"{renamed}\n" if "after_move:filepath" in command else ""
@@ -95,6 +101,8 @@ def test_a_file_yt_dlp_named_differently_is_still_a_success(tmp_path, monkeypatc
 
 def test_a_file_that_takes_no_tags_is_a_failure(tmp_path, monkeypatch):
     def run(command, **kwargs):
+        if (found := search_answer(command)) is not None:
+            return found
         with open(command[command.index("--output") + 1] % {"ext": "mp3"}, "wb") as file:
             file.write(b"not audio")
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
