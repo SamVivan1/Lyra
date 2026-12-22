@@ -85,6 +85,7 @@ Without a capable terminal, such as in a pipe, Lyra uses numbered menus. `--plai
 - `--limit X` — maximum artists to add in one run
 - `--add-only` — only add artists to Lidarr
 - `--fallback-only` — only run fallback downloads
+- `--retry-dead` — queue tracks again that were given up after too many failures
 - `--log-level DEBUG` — enable detailed logging
 
 ## 🐳 Docker

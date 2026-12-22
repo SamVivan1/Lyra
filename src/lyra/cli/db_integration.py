@@ -7,6 +7,7 @@ Handles database updates from CLI operations.
 import logging
 import sqlite3
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import List, Optional, Tuple
 
 from ..database.connection import DatabaseConnection
@@ -135,3 +136,7 @@ class CLIDatabaseIntegration:
     def in_library(self, artist: str, title: str) -> bool:
         """Whether the library index already holds this track."""
         return self.state_manager.track_exists(artist=artist, title=title)
+
+    def library_is_missing(self, root: Path) -> bool:
+        """Whether every indexed file under this root is gone, as on an unmounted disk."""
+        return self.state_manager.library_is_missing(root)

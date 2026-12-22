@@ -71,8 +71,8 @@ def test_a_written_file_is_a_success_and_its_path_is_kept(tmp_path, monkeypatch,
 
 
 def test_a_file_yt_dlp_named_differently_is_still_a_success(tmp_path, monkeypatch):
-    # yt-dlp expands environment variables in the template, so the title "$HOME"
-    # ends up elsewhere. Calling that a failure downloads it again on every run.
+    # yt-dlp expands environment variables in the template, so a folder named "$HOME"
+    # sends the file elsewhere. Calling that a failure downloads it again on every run.
     renamed = tmp_path / "Artist" / "home" / "app.mp3"
 
     def run(command, **kwargs):
@@ -84,7 +84,8 @@ def test_a_file_yt_dlp_named_differently_is_still_a_success(tmp_path, monkeypatc
     downloader = Downloader(library_path=str(tmp_path))
 
     assert downloader.download_track("Artist", "$HOME") is True
-    assert downloader.last_downloaded_path == str(renamed)
+    assert downloader.last_downloaded_path == str(tmp_path / "Artist" / "$HOME.mp3")
+    assert not renamed.exists()
 
 
 # -------------------------------------------------------------- already owned

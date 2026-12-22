@@ -8,14 +8,17 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ..config import Config
-from ..database.library_scanner import AUDIO_EXTENSIONS
+from ..database.library_scanner import AUDIO_EXTENSIONS, STAGING_PREFIX
 from .metadata_handler import MetadataHandler
 
 logger = logging.getLogger(__name__)
@@ -164,7 +167,8 @@ class Downloader:
 
         for root in self.search_paths:
             # Links are not followed, for the reason given in LibraryScanner.
-            for folder, _subdirs, filenames in os.walk(root, followlinks=False):
+            for folder, subdirs, filenames in os.walk(root, followlinks=False):
+                subdirs[:] = [name for name in subdirs if not name.startswith(STAGING_PREFIX)]
                 folder_names = [self._comparable(p) for p in Path(folder).relative_to(root).parts]
                 for filename in filenames:
                     stem, extension = os.path.splitext(filename)
@@ -319,6 +323,27 @@ class Downloader:
         os.makedirs(album_folder, exist_ok=True)
         return album_folder
 
+    @staticmethod
+    def _create_staging_folder(output_folder: str) -> str:
+        """
+        Create the folder a download is written to until it is complete.
+
+        yt-dlp converts straight into the final name, so a failure halfway
+        leaves an mp3 that looks finished. It sits inside the output folder to
+        be on the same disk, where moving the finished file is atomic.
+
+        Args:
+            output_folder: Folder the finished file goes to
+
+        Returns:
+            Path of the new, empty folder
+        """
+        # Left by a process that was killed. A younger one may still be in use.
+        for left_over in Path(output_folder).glob(f"{STAGING_PREFIX}*"):
+            if time.time() - left_over.stat().st_mtime > 2 * DOWNLOAD_TIMEOUT_S:
+                shutil.rmtree(left_over, ignore_errors=True)
+        return tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=output_folder)
+
     def download_manual(
         self,
         query_or_url: str,
@@ -364,16 +389,64 @@ class Downloader:
             logger.info(f"[DRY RUN] Would download: '{artist} - {title}'")
             return True
 
-        if album:
-            output_folder = self._find_or_create_album_folder(artist, album)
-        else:
-            output_folder = self._find_or_create_artist_folder(artist)
-        
-        safe_title = self._safe_name(title)
-        output_base = os.path.join(output_folder, safe_title)
+        staging_folder: Optional[str] = None
+        try:
+            if album:
+                output_folder = self._find_or_create_album_folder(artist, album)
+            else:
+                output_folder = self._find_or_create_artist_folder(artist)
+            staging_folder = self._create_staging_folder(output_folder)
+            return self._download_into(
+                output_folder,
+                staging_folder,
+                query_or_url,
+                artist,
+                title,
+                on_progress,
+                album=album,
+                album_artist=album_artist,
+                year=year,
+                release_date=release_date,
+                track_number=track_number
+            )
+        except OSError as e:
+            self.last_error = f"Could not write to the library: {e}"
+            logger.error(f"{self.last_error} for '{artist} - {title}'")
+            return False
+        finally:
+            # Also reached when the run is cancelled or the process is stopped.
+            if staging_folder is not None:
+                shutil.rmtree(staging_folder, ignore_errors=True)
+
+    def _download_into(
+        self,
+        output_folder: str,
+        staging_folder: str,
+        query_or_url: str,
+        artist: str,
+        title: str,
+        on_progress: Optional[ProgressCallback],
+        **tags: Any
+    ) -> bool:
+        """
+        Download and tag in the staging folder, then move the file into place.
+
+        Args:
+            output_folder: Folder the finished file goes to
+            staging_folder: Folder for the unfinished files
+            query_or_url: YouTube URL or search query
+            artist: Artist name
+            title: Track title
+            on_progress: Called with every progress report (optional)
+            **tags: The other tags, passed on to the metadata handler
+
+        Returns:
+            True if successful, False otherwise
+        """
+        final_path = os.path.abspath(os.path.join(output_folder, f"{self._safe_name(title)}.mp3"))
+        staging_base = os.path.abspath(os.path.join(staging_folder, "track"))
         # yt-dlp reads "%" as the start of a template field, so a literal one is doubled.
-        output_template = output_base.replace("%", "%%") + ".%(ext)s"
-        expected_output_path = os.path.abspath(f"{output_base}.mp3")
+        output_template = staging_base.replace("%", "%%") + ".%(ext)s"
 
         command = self._get_yt_dlp_base_cmd() + [
             "--extract-audio",
@@ -389,7 +462,6 @@ class Downloader:
         ]
         
         logger.info(f"Downloading '{artist} - {title}' into {output_folder}")
-        existed_before = os.path.exists(expected_output_path)
 
         try:
             if on_progress is None:
@@ -405,30 +477,22 @@ class Downloader:
             logger.debug(f"yt-dlp completed: {result.stdout}")
 
             # A search without results also exits 0, so only the file is proof.
-            # yt-dlp reports where it is, because it may alter the name: it
-            # expands "$HOME" in a title, for one.
-            candidates = [expected_output_path, *result.stdout.splitlines()]
+            # yt-dlp reports where it is, because it may alter the path: it
+            # expands "$HOME" in a folder name, for one.
+            candidates = [f"{staging_base}.mp3", *result.stdout.splitlines()]
             actual_path = next((path for path in candidates if os.path.isfile(path)), None)
             if actual_path is None:
-                self.last_error = result.stderr.strip() or "yt-dlp produced no file"
+                self.last_error = f"yt-dlp produced no file. {result.stderr.strip()}".strip()
                 logger.error(f"No file for '{artist} - {title}': {self.last_error}")
                 return False
 
             if on_progress is not None:
                 on_progress(DownloadProgress("tag"))
-            self.metadata_handler.apply_metadata(
-                actual_path,
-                artist,
-                title,
-                album=album,
-                album_artist=album_artist,
-                year=year,
-                release_date=release_date,
-                track_number=track_number
-            )
+            self.metadata_handler.apply_metadata(actual_path, artist, title, **tags)
+            os.replace(actual_path, final_path)
 
-            self.last_downloaded_path = actual_path
-            logger.info(f"Successfully downloaded '{artist} - {title}' to {actual_path}")
+            self.last_downloaded_path = final_path
+            logger.info(f"Successfully downloaded '{artist} - {title}' to {final_path}")
             return True
         except subprocess.CalledProcessError as e:
             self.last_error = (e.stderr or "").strip() or f"yt-dlp exited with code {e.returncode}"
@@ -437,15 +501,7 @@ class Downloader:
         except subprocess.TimeoutExpired:
             self.last_error = f"yt-dlp timed out after {DOWNLOAD_TIMEOUT_S} s"
             logger.error(f"{self.last_error} for '{artist} - {title}'")
-            # A half-converted mp3 would pass for the finished track next time.
-            if not existed_before:
-                Path(expected_output_path).unlink(missing_ok=True)
             return False
-        except KeyboardInterrupt:
-            # Cancelled halfway: the same half-converted mp3.
-            if not existed_before:
-                Path(expected_output_path).unlink(missing_ok=True)
-            raise
         except FileNotFoundError:
             self.last_error = "yt-dlp not found. Please install: pip install yt-dlp"
             logger.error(self.last_error)

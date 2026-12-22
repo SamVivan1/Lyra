@@ -418,6 +418,15 @@ class InteractiveDownloader:
             How it ended, with the options for what is next
         """
         name = f"{artist} - {title}"
+        library = self.downloader.library_path
+        if self.db_integration.library_is_missing(library) is True:
+            message = self._ended("bad", "The library is missing", [
+                f"None of the indexed files under {library} exists. Is the disk mounted?",
+                "If you emptied the library on purpose, run lyra --rescan."
+            ], retry=True)
+            self.io.announce(message)
+            return message
+
         try:
             with self.io.download("download", name) as on_progress:
                 success = self.downloader.download_manual(

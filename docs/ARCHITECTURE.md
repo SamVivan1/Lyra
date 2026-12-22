@@ -284,18 +284,21 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
    ↓
 2. TrackStateManager.get_pending_tracked_tracks()
    └─ SELECT * FROM tracked_tracks WHERE status='NEW' AND added_at < NOW-24h
-      AND the retry backoff has elapsed
+      AND the retry backoff has elapsed, never tried ones first
+   ↓
+   Stop if no indexed file of the download root exists (unmounted disk)
    ↓
 3. For each pending track:
    ├─ StateManager.track_exists() → check local_library
    ├─ If not found:
-   │  ├─ Downloader.download_track() → YouTube yt-dlp
-   │  ├─ MetadataHandler.apply_metadata() → ID3 tags
+   │  ├─ Downloader.download_track() → YouTube yt-dlp, into a .lyra-partial-* folder
+   │  ├─ MetadataHandler.apply_metadata() → ID3 tags, then the file is moved into place
    │  ├─ StateManager.add_local_track() → local_library
    │  ├─ TrackStateManager.mark_tracked_track_completed() → status=COMPLETED
    │  ├─ On failure: TrackStateManager.record_failed_attempt()
    │  │  └─ retry after 1, 2, 4, ... 24 h; DEAD after FALLBACK_MAX_ATTEMPTS
-   │  └─ If YouTube refuses or is unreachable: stop the run, count nothing
+   │  └─ If YouTube refuses or is unreachable, or 3 tracks in a row fail with
+   │     the same error: stop the run, count nothing
    └─ If found locally:
       └─ TrackStateManager.mark_tracked_track_completed() → status=COMPLETED
 ```

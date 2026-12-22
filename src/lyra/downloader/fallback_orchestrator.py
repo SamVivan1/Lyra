@@ -5,13 +5,36 @@ Manages the fallback process when tracks are not found in Lidarr after 24 hours.
 """
 
 import logging
-from typing import Optional
+import re
+from typing import List, Optional, Tuple
 
 from ..database.connection import DatabaseConnection
 from ..database.state import StateManager
 from .downloader import Downloader
 
 logger = logging.getLogger(__name__)
+
+# The same error on this many tracks in a row is an outage: an outdated yt-dlp,
+# a full disk, a folder nobody may write to.
+OUTAGE_AFTER = 3
+
+# Errors that are about one video, however many tracks in a row have them.
+TRACK_ERRORS = (
+    "produced no file",
+    "Video unavailable",
+    "Private video",
+    "This video is not available",
+    "confirm your age",
+    "available in your country",
+)
+
+
+def _error_kind(error: str) -> str:
+    """Reduce an error to the part that is the same for every track it hits."""
+    lines = error.splitlines()
+    line = ([line for line in lines if line.startswith("ERROR:")] or lines or [""])[-1]
+    line = re.sub(r"\[[\w:]+\] [\w-]+: ", "", line)  # "[youtube] <video id>: "
+    return re.sub(r"(['\"]).*\1", "", line)  # quoted paths and titles
 
 
 class FallbackOrchestrator:
@@ -79,7 +102,31 @@ class FallbackOrchestrator:
             logger.info("No pending tracks eligible for fallback")
             return
 
+        library = self.downloader.library_path
+        if self.state_manager.library_is_missing(library):
+            logger.error(
+                f"None of the indexed files under {library} exists. Is the disk mounted? "
+                "Nothing is downloaded. If you emptied the library on purpose, run lyra --rescan."
+            )
+            return
+
         logger.info(f"Found {len(pending_tracks)} pending tracks for fallback")
+
+        # Failures with one and the same error, not counted yet: they are either
+        # the start of an outage or, once something else happens, plain failures.
+        streak: List[Tuple[int, str]] = []
+
+        def count_streak() -> None:
+            for failed_id, failure in streak:
+                track_manager.record_failed_attempt(
+                    failed_id, failure, max_attempts=Config.FALLBACK_MAX_ATTEMPTS
+                )
+            streak.clear()
+
+        def postpone_streak() -> None:
+            for failed_id, failure in streak:
+                track_manager.postpone(failed_id, failure)
+            streak.clear()
 
         for track_info in pending_tracks:
             track_id = track_info["id"]
@@ -105,8 +152,17 @@ class FallbackOrchestrator:
             # One path for both modes: the dry-run flag reaches the downloader,
             # whose own store decides whether the file is written, and the
             # manager above decides whether the row is completed.
-            success = self.downloader.download_track(artist, title, dry_run=dry_run)
+            try:
+                success = self.downloader.download_track(artist, title, dry_run=dry_run)
+                blocked = not success and self.downloader.blocked
+                error = self.downloader.last_error or "unknown error"
+            except Exception as e:
+                # One track must not keep every later one from being tried.
+                logger.error(f"Unexpected error for '{artist} - {title}': {e}", exc_info=True)
+                success, blocked, error = False, False, f"{type(e).__name__}: {e}"
+
             if success:
+                count_streak()
                 # Add to local library
                 state_writes.add_local_track(
                     artist,
@@ -120,19 +176,29 @@ class FallbackOrchestrator:
                     f"{'[DRY RUN] Would have completed' if dry_run else 'Fallback completed'}"
                     f" for '{artist} - {title}'"
                 )
-            elif self.downloader.blocked:
+            elif blocked:
                 # Every other track would fail the same way, and counting that
                 # would use up the attempts of the whole queue during one outage.
                 logger.error(
                     "YouTube is refusing or unreachable; stopping this fallback run. "
-                    f"No attempt was counted. Last error: {self.downloader.last_error}"
+                    f"No attempt was counted. Last error: {error}"
                 )
+                postpone_streak()
                 break
             else:
-                track_manager.record_failed_attempt(
-                    track_id,
-                    self.downloader.last_error or "unknown error",
-                    max_attempts=Config.FALLBACK_MAX_ATTEMPTS
-                )
+                if streak and _error_kind(streak[-1][1]) != _error_kind(error):
+                    count_streak()
+                streak.append((track_id, error))
+                if any(marker in error for marker in TRACK_ERRORS):
+                    count_streak()
+                elif len(streak) >= OUTAGE_AFTER:
+                    logger.error(
+                        f"The last {len(streak)} downloads failed with the same error; stopping "
+                        "this fallback run. No attempt was counted. If this goes on, update yt-dlp "
+                        f"(rebuild the image) and check the disk. Last error: {error}"
+                    )
+                    postpone_streak()
+                    break
 
+        count_streak()
         logger.info("Fallback check completed")
