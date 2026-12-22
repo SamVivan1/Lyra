@@ -230,7 +230,7 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
   1. Fetch recommendations from ListenBrainz
   2. Add artists to Lidarr
   3. Track recommended tracks for fallback
-  4. Run fallback downloads after 24 hours
+  4. Download from YouTube what Lidarr is not downloading
 - Methods:
   - `add_artists_from_recommendations()`: Add new artists
   - `run_fallback()`: Execute YouTube fallback
@@ -277,31 +277,40 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
    └─ TrackStateManager.add_tracked_track() → tracked_tracks (NEW)
 ```
 
-### Workflow 2: 24-Hour Fallback Polling
+If ListenBrainz or Lidarr cannot be asked, this step stops and tracks nothing.
+
+### Workflow 2: Fallback
 
 ```
 1. ApplicationOrchestrator.run_fallback()
    ↓
 2. TrackStateManager.get_pending_tracked_tracks()
-   └─ SELECT * FROM tracked_tracks WHERE status='NEW' AND added_at < NOW-24h
-      AND the retry backoff has elapsed, never tried ones first
+   └─ status NEW, WAITING_LIDARR or QUEUED_FALLBACK, and the retry backoff has
+      elapsed; never tried ones first
+   ↓
+3. StateManager.track_exists() → tracks in local_library become COMPLETED
    ↓
    Stop if no indexed file of the download root exists (unmounted disk)
    ↓
-3. For each pending track:
-   ├─ StateManager.track_exists() → check local_library
-   ├─ If not found:
-   │  ├─ Downloader.download_track() → YouTube yt-dlp, into a .lyra-partial-* folder
-   │  ├─ MetadataHandler.apply_metadata() → ID3 tags, then the file is moved into place
-   │  ├─ StateManager.add_local_track() → local_library
-   │  ├─ TrackStateManager.mark_tracked_track_completed() → status=COMPLETED
-   │  ├─ On failure: TrackStateManager.record_failed_attempt()
-   │  │  └─ retry after 1, 2, 4, ... 24 h; DEAD after FALLBACK_MAX_ATTEMPTS
-   │  └─ If YouTube refuses or is unreachable, or 3 tracks in a row fail with
-   │     the same error: stop the run, count nothing
-   └─ If found locally:
-      └─ TrackStateManager.mark_tracked_track_completed() → status=COMPLETED
+4. LidarrClient.get_queued_tracks() → tracks of the albums Lidarr is downloading
+   ├─ Lidarr cannot be asked: stop the run, change nothing
+   ├─ Its artist was added in this run, or adding it failed: stays as it is
+   ├─ Lidarr is downloading it: WAITING_LIDARR, for FALLBACK_HOURS at most
+   └─ Every other track: QUEUED_FALLBACK
+   ↓
+5. For each queued track, FALLBACK_MAX_PER_RUN at most:
+   ├─ TrackStateManager.claim() → RUNNING, unless another process has it
+   ├─ Downloader.download_track() → YouTube yt-dlp, into a .lyra-partial-* folder
+   ├─ MetadataHandler.apply_metadata() → ID3 tags, then the file is moved into place
+   ├─ StateManager.add_local_track() → local_library
+   ├─ TrackStateManager.mark_tracked_track_completed() → status=COMPLETED
+   ├─ On failure: TrackStateManager.record_failed_attempt()
+   │  └─ QUEUED_FALLBACK, retried after 1, 2, 4, ... 24 h; DEAD after FALLBACK_MAX_ATTEMPTS
+   └─ If YouTube refuses or is unreachable, or 3 tracks in a row fail with
+      the same error: stop the run, count nothing
 ```
+
+A track still RUNNING after two hours belongs to a process that died, and is queued again.
 
 ### Workflow 3: Local Library Indexing
 
@@ -330,7 +339,7 @@ All configuration via environment variables (see `.env.example`):
 - **ListenBrainz**: API token, server URL
 - **Lidarr**: API key, server URL, quality profile ID
 - **Paths**: LIBRARY_PATH, DB_PATH, DOWNLOAD_FOLDER
-- **Thresholds**: MAX_ARTISTS_PER_RUN, FALLBACK_HOURS, API_RATE_LIMIT_DELAY
+- **Thresholds**: MAX_ARTISTS_PER_RUN, FALLBACK_HOURS, FALLBACK_MAX_PER_RUN, API_RATE_LIMIT_DELAY
 
 ## Key Design Principles
 

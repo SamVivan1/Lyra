@@ -8,7 +8,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
-from .base import BaseAPIClient
+from .base import APIError, BaseAPIClient
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,10 @@ class MusicBrainzClient(BaseAPIClient):
             recording_mbid: MusicBrainz recording ID
 
         Returns:
-            Recording object with its artist credits, or None on error
+            Recording object with its artist credits
+
+        Raises:
+            APIError: When MusicBrainz cannot be asked or does not know the MBID
         """
         return self._get(
             f"/recording/{recording_mbid}", params={"fmt": "json", "inc": "artist-credits"}
@@ -60,7 +63,11 @@ class MusicBrainzClient(BaseAPIClient):
     ) -> List[Dict[str, Any]]:
         """
         Search for recordings by artist and title.
-        
+
+        Both have to match: a hit for the title alone is another artist's song.
+        Without a result the names are tried once more without parentheticals,
+        which a video title is full of.
+
         Args:
             artist: Artist name
             title: Recording title
@@ -69,29 +76,16 @@ class MusicBrainzClient(BaseAPIClient):
         Returns:
             List of recording objects from MusicBrainz
         """
-        title_variants = self._normalize_search_terms(title)
-        artist_variants = self._normalize_search_terms(artist)
-        queries = []
+        titles = self._normalize_search_terms(title)
+        artists = self._normalize_search_terms(artist)
+        if not titles or not artists:
+            return []
 
-        for title_variant in title_variants:
-            for artist_variant in artist_variants:
-                if title_variant and artist_variant:
-                    queries.append(
-                        f'recording:"{self._escape_query(title_variant)}" '
-                        f'AND artist:"{self._escape_query(artist_variant)}"'
-                    )
-        
-        for title_variant in title_variants:
-            if title_variant:
-                queries.append(f'recording:"{self._escape_query(title_variant)}"')
-                queries.append(f'"{self._escape_query(title_variant)}"')
-        
-        for artist_variant in artist_variants:
-            if artist_variant:
-                queries.append(f'artist:"{self._escape_query(artist_variant)}"')
-                queries.append(f'"{self._escape_query(artist_variant)}"')
-
-        for query in queries:
+        # The first of each is the name as given, the last the shortened one.
+        for query in dict.fromkeys(
+            f'recording:"{self._escape_query(t)}" AND artist:"{self._escape_query(a)}"'
+            for t, a in ((titles[0], artists[0]), (titles[-1], artists[-1]))
+        ):
             params = {
                 "fmt": "json",
                 "query": query,
@@ -102,9 +96,9 @@ class MusicBrainzClient(BaseAPIClient):
                 response = self._get("/recording", params=params)
                 if response and response.get("recordings"):
                     return response["recordings"]
-            except Exception as e:
-                logger.debug(f"MusicBrainz search failed for query '{query}': {e}")
-                continue
+            except APIError as e:
+                logger.warning(f"MusicBrainz search failed for query '{query}': {e}")
+                return []
 
         return []
 
@@ -149,14 +143,14 @@ class MusicBrainzClient(BaseAPIClient):
     @staticmethod
     def _strip_parenthetical(text: str) -> str:
         """Remove parenthetical content from text."""
-        return re.sub(r"\([^)]*\)", "", text).strip()
+        return re.sub(r"\([^()]*\)", "", text).strip()
 
     @staticmethod
     def _escape_query(text: Optional[str]) -> str:
-        """Escape special characters in search query."""
+        """Escape the two characters that are special inside a quoted Lucene phrase."""
         if not text:
             return ""
-        return text.replace('"', '').strip()
+        return text.replace("\\", "\\\\").replace('"', '\\"').strip()
 
     @staticmethod
     def _normalize(text: Optional[str]) -> str:

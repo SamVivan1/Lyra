@@ -3,7 +3,7 @@
 ## Status
 
 - [x] Iteration 1, data safety: WAL, versioned migrations, explicit `--repair-db`, `dry_run` as a store property, CI
-- [ ] Iteration 2, flow and state machine
+- [x] Iteration 2, flow and state machine: track statuses, Lidarr's queue checked before the fallback, `APIError`, one place for settings
 - [x] Iteration 3, terminal UI: full screens with download progress, a plain mode for pipes and dumb terminals
 
 Deferred items from iteration 1: `docs/superpowers/iteration-1-follow-ups.md`.
@@ -39,13 +39,17 @@ Found by a second audit on the same day, about running unattended:
 - [x] 21. With the library disk unmounted, one download into the empty mount point makes the next scan remove the whole index
 - [x] 22. An exception for one track ends the fallback run, so every later track is never tried
 - [ ] 23. The first YouTube search result is taken without comparing its length or title
-- [ ] 24. An artist named `..` is written outside the library (part of iteration 2)
+- [x] 24. An artist named `..` is written outside the library
 - [ ] 25. Only the first 10 recommendations are read
 - [ ] 26. The health check only opens the database, so failing jobs look healthy
 
 ## Decisions
 
-- A failed download stays `NEW` with `next_retry_at` set (1, 2, 4, ... 24 h) and becomes `DEAD` after `FALLBACK_MAX_ATTEMPTS`. The other states of the design come with iteration 2.
+- A failed download goes back to `QUEUED_FALLBACK` with `next_retry_at` set (1, 2, 4, ... 24 h) and becomes `DEAD` after `FALLBACK_MAX_ATTEMPTS`.
+- A missing track is downloaded at once, unless Lidarr is downloading its album. `FALLBACK_HOURS` limits that wait; it is no longer a delay before the first try.
+- The track lists of the queued albums are compared, by recording MBID and by name. Design §8.3 used `/wanted/missing`, which names albums only.
+- Tracks of an artist added in the same run wait for the next run, because Lidarr has not searched yet.
+- A file that takes no tags is a failed download and is thrown away. Design §8.4 kept it to save a second download, but it is most likely broken.
 - When YouTube refuses the address or the network is down, the fallback run stops and counts no attempt, so an outage cannot use up the queue.
 - Three failures in a row with the same error count as an outage too: the run stops and those tracks wait an hour. Errors known to be about one video, such as "Video unavailable", are always counted.
 - The queue starts with tracks never tried, then those tried longest ago, so postponed tracks cannot hold back the rest.
@@ -62,4 +66,6 @@ Found by a second audit on the same day, about running unattended:
 
 ## Next step
 
-Start iteration 2, from the design linked above.
+Run it against a real Lidarr: the queue check follows Lidarr's published API schema and was tested with fakes only.
+
+Then the open audit findings above, 23 first: without the 24 hour delay more tracks come from YouTube. Still open from the design: a contact in the MusicBrainz `User-Agent`, and `--repair-db` refusing a healthy database.

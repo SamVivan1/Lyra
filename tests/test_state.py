@@ -86,7 +86,7 @@ def test_get_pending_tracked_tracks_returns_overdue(tmp_path):
         cursor.execute("UPDATE tracked_tracks SET added_at = ?, updated_at = ?", (old_timestamp, old_timestamp))
         conn.commit()
 
-    pending = track_manager.get_pending_tracked_tracks(hours=24)
+    pending = track_manager.get_pending_tracked_tracks()
 
     assert len(pending) == 1
     assert pending[0]["artist"] == "Artist"
@@ -139,7 +139,7 @@ def test_a_legacy_pending_track_is_queued_as_new(tmp_path):
 
     conn = DatabaseConnection(db_path)
     conn.initialize()
-    pending = TrackStateManager(conn).get_pending_tracked_tracks(hours=0)
+    pending = TrackStateManager(conn).get_pending_tracked_tracks()
 
     assert [t["artist"] for t in pending] == ["Legacy Artist"]
     assert [t["title"] for t in pending] == ["Legacy Song"]
@@ -215,7 +215,7 @@ def test_an_insert_that_omits_status_is_visible_to_the_queue(tmp_path):
         )
         c.commit()
 
-    assert [t["title"] for t in tm.get_pending_tracked_tracks(hours=0)] == ["B"]
+    assert [t["title"] for t in tm.get_pending_tracked_tracks()] == ["B"]
 
 
 def test_a_rescan_refreshes_a_moved_file_path_and_keeps_added_at(tmp_path):

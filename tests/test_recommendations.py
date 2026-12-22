@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from lyra.api.base import APIError
 from lyra.api.lidarr import LidarrClient
 from lyra.api.listenbrainz import CreditedArtist, ListenBrainzClient, Recommendation
 from lyra.api.musicbrainz import MusicBrainzClient
@@ -88,14 +89,16 @@ def test_musicbrainz_lookups_are_spaced_by_the_rate_limit(monkeypatch):
 
 
 class _Lidarr:
-    def __init__(self, existing=(), refuses=()):
-        self.existing, self.refuses, self.asked = list(existing), set(refuses), []
+    def __init__(self, existing=(), refuses=(), fails=()):
+        self.existing, self.refuses, self.fails, self.asked = list(existing), set(refuses), set(fails), []
 
     def get_existing_artists(self):
         return self.existing
 
     def add_artist(self, name, artist_mbid=None):
         self.asked.append((name, artist_mbid))
+        if name in self.fails:
+            raise APIError("Lidarr is busy", 503)
         return name not in self.refuses
 
 
@@ -148,6 +151,13 @@ def test_the_artist_limit_holds_inside_a_collaboration(orchestrate):
 
     assert added == 1
     assert lidarr.asked == [("Drake", "mbid-drake")]
+
+
+def test_an_artist_lidarr_failed_on_is_not_remembered_as_added(orchestrate):
+    recommendation = Recommendation("rec-1", "Hotline Bling", (DRAKE,))
+
+    assert orchestrate([recommendation], _Lidarr(fails={"Drake"})) == (0, [("Drake", "Hotline Bling", "rec-1")])
+    assert orchestrate([recommendation], _Lidarr())[0] == 1
 
 
 def test_an_artist_already_in_lidarr_is_not_added_but_the_track_is_tracked(orchestrate):

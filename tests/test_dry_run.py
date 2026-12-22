@@ -308,6 +308,8 @@ def test_orchestrator_dry_with_a_dry_store_downloads_nothing(
     orch = ApplicationOrchestrator(
         db, state_manager=StateManager(db, dry_run=True), dry_run=True
     )
+    orch.lidarr_client = MagicMock()
+    orch.lidarr_client.get_queued_tracks.return_value = []
     orch.run_fallback()
 
     assert spawned == []

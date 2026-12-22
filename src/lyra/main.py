@@ -11,8 +11,9 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, List, Optional
 
+from .api.base import APIError
 from .config import Config
 from .database.connection import DatabaseConnection
 from .database.errors import DatabaseCorruptError, DatabaseFileError
@@ -31,7 +32,7 @@ LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 def setup_logging(log_level: str = "INFO") -> None:
     """Setup logging for the application."""
     configure_root_logger(getattr(logging, log_level))
-    setup_logger("lyra", level=getattr(logging, log_level))
+    setup_logger("lyra", level=getattr(logging, log_level), log_file=Config.LOG_FILE)
 
 
 def _exit_on_sigterm() -> None:
@@ -286,6 +287,7 @@ Examples:
     logger.info("=" * 60)
     logger.info("Lyra Music Automation System - Starting")
     logger.info("=" * 60)
+    logger.info(f"Settings file: {Config.ENV_FILE or 'none found, using the environment'}")
 
     # Refused before any dispatch, because there is no honest way to honour both:
     # --repair-db rebuilds the file empty, which is the opposite of what --dry-run
@@ -336,8 +338,8 @@ Examples:
     force_rescan = args.rescan
 
     # Define job function
-    def run_job() -> None:
-        """Run orchestration job."""
+    def run_job() -> bool:
+        """Run orchestration job. Return False when a service could not be asked."""
         nonlocal force_rescan
         # Indexed on every run, not once at startup: in loop mode the files
         # Lidarr adds later must be known before the fallback decides.
@@ -345,19 +347,24 @@ Examples:
         orchestrator.ensure_library_indexed(force_rescan=force_rescan)
         force_rescan = False
 
-        if args.fallback_only:
-            orchestrator.run_fallback(dry_run=args.dry_run)
-        elif args.add_only:
-            orchestrator.add_artists_from_recommendations(
+        steps: List[Callable[[], object]] = []
+        if not args.fallback_only:
+            steps.append(lambda: orchestrator.add_artists_from_recommendations(
                 limit=args.limit,
                 dry_run=args.dry_run
-            )
-        else:
-            orchestrator.add_artists_from_recommendations(
-                limit=args.limit,
-                dry_run=args.dry_run
-            )
-            orchestrator.run_fallback(dry_run=args.dry_run)
+            ))
+        if args.fallback_only or not args.add_only:
+            steps.append(lambda: orchestrator.run_fallback(dry_run=args.dry_run))
+
+        succeeded = True
+        for step in steps:
+            # ListenBrainz being down is no reason to skip the fallback.
+            try:
+                step()
+            except APIError as e:
+                logger.error(f"Stopped this step: {e}")
+                succeeded = False
+        return succeeded
 
     # Loop mode
     if args.loop:
@@ -374,7 +381,8 @@ Examples:
         # One-shot mode
         logger.info("Running in one-shot mode")
         try:
-            run_job()
+            if not run_job():
+                return 1
         except Exception as e:
             logger.error(f"Error in job execution: {e}", exc_info=True)
             return 1

@@ -13,10 +13,26 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-# A GET answered with "busy" or "too many requests" is sent again.
-RETRY_STATUSES = (429, 503)
+# A GET answered with "too many requests" or a server-side failure is sent again.
+RETRY_STATUSES = (429, 500, 502, 503, 504)
 MAX_GET_ATTEMPTS = 4
 MAX_RETRY_WAIT_S = 30
+
+
+class APIError(Exception):
+    """
+    A request that got no usable answer.
+
+    Raised rather than answered with an empty result: a Lidarr that is down must
+    not look like a Lidarr without artists.
+
+    Attributes:
+        status: HTTP status of the answer, None when there was none
+    """
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
 
 
 class BaseAPIClient:
@@ -62,7 +78,7 @@ class BaseAPIClient:
         self,
         endpoint: str,
         params: Optional[Dict[str, Any]] = None
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Any:
         """
         Make a GET request to the API, asking a busy server again.
 
@@ -71,7 +87,10 @@ class BaseAPIClient:
             params: Query parameters
             
         Returns:
-            Parsed JSON response or None on error
+            Parsed JSON response, None when the server answered without content
+
+        Raises:
+            APIError: When the request failed or the answer is not JSON
         """
         try:
             url = f"{self.base_url}{endpoint}"
@@ -91,21 +110,19 @@ class BaseAPIClient:
                 logger.info(f"HTTP {response.status_code} on GET {endpoint}; trying again in {wait} s")
                 time.sleep(wait)
             response.raise_for_status()
-            return response.json()
+            return None if response.status_code == 204 else response.json()
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else None
-            logger.error(f"HTTP error {status} on GET {endpoint}: {e}")
-            return None
+            raise APIError(f"HTTP error {status} on GET {endpoint}: {e}", status) from e
         except requests.exceptions.RequestException as e:
-            logger.error(f"Request error on GET {endpoint}: {e}")
-            return None
+            raise APIError(f"Request error on GET {endpoint}: {e}") from e
 
     def _post(
         self,
         endpoint: str,
         json_data: Dict[str, Any],
         params: Optional[Dict[str, Any]] = None
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Any:
         """
         Make a POST request to the API.
         
@@ -115,7 +132,10 @@ class BaseAPIClient:
             params: Query parameters
             
         Returns:
-            Parsed JSON response or None on error
+            Parsed JSON response
+
+        Raises:
+            APIError: When the request failed or the answer is not JSON
         """
         self._rate_limit()
         try:
@@ -129,15 +149,12 @@ class BaseAPIClient:
             )
             
             if response.status_code == 400:
-                logger.error(f"Bad request (400) on POST {endpoint}: {response.text}")
-                return None
+                raise APIError(f"Bad request (400) on POST {endpoint}: {response.text}", 400)
             
             response.raise_for_status()
             return response.json()
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else None
-            logger.error(f"HTTP error {status} on POST {endpoint}: {e}")
-            return None
+            raise APIError(f"HTTP error {status} on POST {endpoint}: {e}", status) from e
         except requests.exceptions.RequestException as e:
-            logger.error(f"Request error on POST {endpoint}: {e}")
-            return None
+            raise APIError(f"Request error on POST {endpoint}: {e}") from e

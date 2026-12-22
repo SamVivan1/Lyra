@@ -8,7 +8,7 @@ import logging
 from typing import List, NamedTuple, Optional, Tuple
 
 from ..config import Config
-from .base import BaseAPIClient
+from .base import APIError, BaseAPIClient
 from .musicbrainz import MusicBrainzClient
 
 logger = logging.getLogger(__name__)
@@ -80,6 +80,9 @@ class ListenBrainzClient(BaseAPIClient):
             
         Returns:
             List of recording MBIDs
+
+        Raises:
+            APIError: When ListenBrainz cannot be asked
         """
         if not self.username:
             logger.error("ListenBrainz username not configured")
@@ -90,25 +93,18 @@ class ListenBrainzClient(BaseAPIClient):
         
         logger.debug(f"Fetching {count} recording recommendations from ListenBrainz")
         
-        try:
-            response = self._get(url, params=params)
-            if response is None:
-                return []
-            
-            if not response.get("payload"):
-                logger.info("ListenBrainz returned empty payload")
-                return []
-            
-            mbids = [
-                item.get("recording_mbid")
-                for item in response["payload"].get("mbids", [])
-                if item.get("recording_mbid")
-            ]
-            logger.debug(f"Fetched {len(mbids)} recording MBIDs")
-            return mbids
-        except Exception as e:
-            logger.error(f"Error fetching recommendations: {e}")
+        response = self._get(url, params=params)
+        if not response or not response.get("payload"):
+            logger.info("ListenBrainz returned empty payload")
             return []
+
+        mbids = [
+            item.get("recording_mbid")
+            for item in response["payload"].get("mbids", [])
+            if item.get("recording_mbid")
+        ]
+        logger.debug(f"Fetched {len(mbids)} recording MBIDs")
+        return mbids
 
     def get_recommendations(self) -> List[Recommendation]:
         """
@@ -123,9 +119,12 @@ class ListenBrainzClient(BaseAPIClient):
         """
         recommendations = []
         for mbid in self.get_recommended_recording_mbids():
-            recording = self.musicbrainz.get_recording(mbid)
+            try:
+                recording = self.musicbrainz.get_recording(mbid)
+            except APIError as e:
+                logger.warning(f"Could not resolve recording {mbid}; skipping it in this run: {e}")
+                continue
             if not recording:
-                logger.warning(f"Could not resolve recording {mbid}; skipping it in this run")
                 continue
 
             title = recording.get("title")

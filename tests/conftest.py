@@ -25,3 +25,9 @@ def isolated_db(tmp_path, monkeypatch):
     from lyra.config import Config
 
     monkeypatch.setattr(Config, "DB_PATH", str(tmp_path / "test.db"), raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_pause_between_downloads(monkeypatch):
+    """The pause protects YouTube, and no test talks to it."""
+    monkeypatch.setattr("lyra.downloader.fallback_orchestrator.DOWNLOAD_PAUSE_S", 0)

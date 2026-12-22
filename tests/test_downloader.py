@@ -6,6 +6,7 @@ therefore a song the library silently never gets.
 """
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +16,9 @@ from lyra.database.state import StateManager
 from lyra.database.track_manager import TrackStateManager
 from lyra.downloader.downloader import Downloader
 from lyra.downloader.fallback_orchestrator import FallbackOrchestrator
+
+# An mp3 tag without entries: the least that takes tags.
+EMPTY_TAG = b"ID3\x04\x00\x00\x00\x00\x00\x00"
 
 
 def _touch(path):
@@ -31,8 +35,8 @@ def _yt_dlp_writes_the_file(command, **kwargs):
     """A successful run: the output template is expanded and the mp3 written."""
     template = command[command.index("--output") + 1]
     path = template % {"ext": "mp3"}
-    with open(path, "wb"):
-        pass
+    with open(path, "wb") as file:
+        file.write(EMPTY_TAG)
     return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
 
@@ -57,7 +61,7 @@ def test_fallback_keeps_a_track_queued_when_no_file_was_written(tmp_path, monkey
     FallbackOrchestrator(state, Downloader(library_path=str(tmp_path / "lib"))).run_fallback()
 
     with db.get_connection() as conn:
-        assert conn.execute("SELECT status FROM tracked_tracks").fetchone()[0] == "NEW"
+        assert conn.execute("SELECT status FROM tracked_tracks").fetchone()[0] == "QUEUED_FALLBACK"
     assert state.track_exists(artist="Ghost", title="Nothing") is False
 
 
@@ -77,6 +81,7 @@ def test_a_file_yt_dlp_named_differently_is_still_a_success(tmp_path, monkeypatc
 
     def run(command, **kwargs):
         _touch(renamed)
+        renamed.write_bytes(EMPTY_TAG)
         reported = f"{renamed}\n" if "after_move:filepath" in command else ""
         return subprocess.CompletedProcess(command, 0, stdout=reported, stderr="")
 
@@ -86,6 +91,34 @@ def test_a_file_yt_dlp_named_differently_is_still_a_success(tmp_path, monkeypatc
     assert downloader.download_track("Artist", "$HOME") is True
     assert downloader.last_downloaded_path == str(tmp_path / "Artist" / "$HOME.mp3")
     assert not renamed.exists()
+
+
+def test_a_file_that_takes_no_tags_is_a_failure(tmp_path, monkeypatch):
+    def run(command, **kwargs):
+        with open(command[command.index("--output") + 1] % {"ext": "mp3"}, "wb") as file:
+            file.write(b"not audio")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", run)
+    downloader = Downloader(library_path=str(tmp_path))
+
+    assert downloader.download_track("Artist", "Song") is False
+    assert downloader.last_error == "tagging failed"
+    assert not list(tmp_path.rglob("*.mp3"))
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", " .. "])
+def test_a_name_cannot_lead_out_of_the_library(tmp_path, monkeypatch, name):
+    monkeypatch.setattr("subprocess.run", _yt_dlp_writes_the_file)
+    library = tmp_path / "lib"
+    downloader = Downloader(library_path=str(library))
+
+    assert downloader.download_manual("u", name, "Song", album=name) is True
+    assert library in Path(downloader.last_downloaded_path).parents
+    # An empty album name means no album, so there is no folder for it.
+    parts = Path(downloader.last_downloaded_path).relative_to(library).parts
+    assert len(parts) == (3 if name else 2)
+    assert set(parts[:-1]) <= {"_", "__"}
 
 
 # -------------------------------------------------------------- already owned

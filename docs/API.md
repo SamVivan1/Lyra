@@ -168,14 +168,15 @@ existing = client.get_existing_artists()
 
 MusicBrainz has strict rate limits:
 - Default: 2 seconds between requests
-- Automatic backoff on 429 Too Many Requests
+- A GET is retried up to three times on 429, 500, 502, 503 and 504
 
 ## Error Handling
 
-All clients implement graceful error handling:
+A request that gets no usable answer raises `APIError`, so a server that is down is not taken for an empty one:
 
 ```python
 from lyra.api import ListenBrainzClient
+from lyra.api.base import APIError
 
 client = ListenBrainzClient()
 
@@ -183,19 +184,13 @@ try:
     recommendations = client.get_recommendations()
     if not recommendations:
         print("No recommendations available")
-except Exception as e:
+except APIError as e:
     print(f"API error: {e}")
-    # Logged automatically
 ```
 
 ## Timeout Behavior
 
-Default timeout: 30 seconds per request
-
-Configure globally:
-```python
-Config.API_TIMEOUT = 60  # seconds
-```
+10 seconds per request, 30 for Lidarr, which asks its own metadata server while it answers.
 
 ## Usage Example: Complete Integration
 

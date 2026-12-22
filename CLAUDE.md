@@ -28,6 +28,8 @@ Details: `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/CONFIGURATION.md`.
 - `dry_run` belongs to the stores (`StateManager`, `TrackStateManager`, `Downloader`). A dry run writes no rows and no files, and posts nothing to Lidarr. One known gap: startup still migrates an outdated schema.
 - A locked database is not a corrupt one. Only `--repair-db` rebuilds a database file.
 - The natural key of `tracked_tracks` and `local_library` is artist + title, case-insensitive. The MBID is an attribute, not a key.
+- An API client raises `APIError` when a server cannot be asked. It never answers with an empty result instead.
+- Only `TrackStateManager` changes the status of a tracked track. A download starts with `claim()`.
 - Schema changes go through a new version in `database/migrations.py`.
 - Tests are hermetic: no network, no credentials, databases only under `tmp_path`.
 

@@ -5,12 +5,28 @@ Provides artist search, addition, and monitoring capabilities.
 """
 
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Collection, Dict, List, NamedTuple, Optional
 
 from ..config import Config
-from .base import BaseAPIClient
+from .base import APIError, BaseAPIClient
 
 logger = logging.getLogger(__name__)
+
+QUEUE_PAGE_SIZE = 200
+
+# Lidarr asks its metadata server while it answers, which can take a while.
+LIDARR_TIMEOUT_S = 30
+
+# Queue items that will not bring the album any more.
+FAILED_QUEUE_STATES = ("downloadFailed", "downloadFailedPending", "importFailed", "ignored")
+
+
+class QueuedTrack(NamedTuple):
+    """A track of an album that Lidarr is downloading."""
+
+    artist: str
+    title: str
+    recording_mbid: Optional[str]
 
 
 class LidarrClient(BaseAPIClient):
@@ -45,7 +61,8 @@ class LidarrClient(BaseAPIClient):
             "Accept": "application/json"
         }
         
-        super().__init__(self.url, headers=headers, rate_limit_delay=rate_limit_delay)
+        super().__init__(self.url, headers=headers, rate_limit_delay=rate_limit_delay,
+                         timeout=LIDARR_TIMEOUT_S)
 
     def get_existing_artists(self) -> List[str]:
         """
@@ -53,18 +70,68 @@ class LidarrClient(BaseAPIClient):
         
         Returns:
             List of artist names
+
+        Raises:
+            APIError: When Lidarr cannot be asked; an empty list would mean
+                that every artist is new
         """
         logger.info("Fetching existing artists from Lidarr")
         data = self._get("/api/v1/artist")
         
-        if data is None:
-            return []
-        
         if not isinstance(data, list):
-            logger.warning("Unexpected response format from Lidarr")
-            return []
+            raise APIError("Unexpected response format from Lidarr on GET /api/v1/artist")
         
         return [artist.get("artistName", "") for artist in data if artist.get("artistName")]
+
+    def get_queued_tracks(self, artists: Collection[str]) -> List[QueuedTrack]:
+        """
+        List the tracks of the albums Lidarr is downloading right now.
+
+        The queue names albums, not tracks, so the track list of each album is
+        asked for. That is one request per album, so only the albums of the
+        artists in question are looked at.
+
+        Args:
+            artists: Artist names to look for, in any case
+
+        Returns:
+            The tracks of every queued album by one of these artists
+
+        Raises:
+            APIError: When Lidarr cannot be asked
+        """
+        wanted = {name.casefold() for name in artists}
+        albums = {}
+        for item in self._get_queue():
+            artist = (item.get("artist") or {}).get("artistName") or ""
+            if (
+                item.get("albumId")
+                and artist.casefold() in wanted
+                and item.get("trackedDownloadState") not in FAILED_QUEUE_STATES
+            ):
+                albums[item["albumId"]] = artist
+
+        return [
+            QueuedTrack(artist, track.get("title") or "", track.get("foreignRecordingId"))
+            for album_id, artist in albums.items()
+            for track in self._get("/api/v1/track", params={"albumId": album_id}) or []
+        ]
+
+    def _get_queue(self) -> List[Dict[str, Any]]:
+        """Read every page of the download queue."""
+        items: List[Dict[str, Any]] = []
+        page = 1
+        while True:
+            data = self._get("/api/v1/queue", params={
+                "page": page, "pageSize": QUEUE_PAGE_SIZE, "includeArtist": "true"
+            })
+            if not isinstance(data, dict):
+                raise APIError("Unexpected response format from Lidarr on GET /api/v1/queue")
+            records = data.get("records") or []
+            items += records
+            if not records or len(items) >= data.get("totalRecords", 0):
+                return items
+            page += 1
 
     def add_artist(self, artist_name: str, artist_mbid: Optional[str] = None) -> bool:
         """
@@ -81,7 +148,11 @@ class LidarrClient(BaseAPIClient):
             artist_mbid: MusicBrainz artist ID (optional)
 
         Returns:
-            True if successfully added, False otherwise
+            True if successfully added, False if Lidarr does not know the
+            artist or refuses it, which asking again will not change
+
+        Raises:
+            APIError: When Lidarr or its metadata server failed; a later try may work
         """
         logger.info(f"Searching Lidarr for artist: {artist_name}")
         term = f"lidarr:{artist_mbid}" if artist_mbid else artist_name
@@ -120,9 +191,12 @@ class LidarrClient(BaseAPIClient):
         })
         
         logger.info(f"Adding artist '{best_match.get('artistName')}' to Lidarr")
-        result = self._post("/api/v1/artist", payload)
-        
-        if result:
-            logger.info(f"Successfully added artist '{best_match.get('artistName')}'")
-            return True
-        return False
+        try:
+            self._post("/api/v1/artist", payload)
+        except APIError as e:
+            if e.status != 400:
+                raise
+            logger.error(str(e))
+            return False
+        logger.info(f"Successfully added artist '{best_match.get('artistName')}'")
+        return True
