@@ -32,6 +32,8 @@ _NOISE = frozenset(
 _OTHER_VERSION = re.compile(
     r"\b(?:live|covers?|karaoke|remix|mix|mashup|medley|instrumental|acoustic|demo|rehearsal|concert"
     r"|nightcore|slowed|sped up|reverb|8d|432 ?hz|hours?|loop(?:ed)?|extended|short|shorts"
+    r"|a ?cap+el+a|(?:only|isolated|no) vocals?|vocals? only|bass boosted|piano|orchestral|parody"
+    r"|choreography|dance (?:practice|performance)"
     r"|teaser|trailer|preview|snippet|reaction|tutorial|lesson|full album)\b"
 )
 
