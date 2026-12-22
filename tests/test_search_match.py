@@ -40,6 +40,8 @@ def _fits(artist, title, video, length_s=None):
         ("India.Arie", "Video", "India.Arie - Video", "x"),
         ("Oasis", "Live Forever", "Oasis - Live Forever", "x"),
         ("Billy Joel", "Piano Man", "Billy Joel - Piano Man", "x"),
+        ("ATEEZ", "BAD (Japanese Version)", "BAD (Japanese Ver.)", "ATEEZ"),
+        ("Muse", "Uprising", "Muse - Uprising (Album Version)", "x"),
         ("Black Sabbath", "Black Sabbath", "Black Sabbath - Black Sabbath", "x"),
         ("Black Sabbath", "Black Sabbath", "Black Sabbath (Official Audio)", "Black Sabbath"),
         ("XXXTENTACION", "???", "XXXTENTACION - ??? (Audio)", "x"),
@@ -68,6 +70,8 @@ def test_the_wanted_recording_is_recognised(artist, title, video, channel):
         ("Radiohead", "Creep", "Radiohead - Creep (Piano Version)", "x"),
         ("KATSEYE", "Gnarly", "“Gnarly\" MV (Choreography Ver.) | KATSEYE", "KATSEYE"),
         ("ILLIT", "Magnetic", "ILLIT - Magnetic (Dance Practice)", "ILLIT"),
+        ("ATEEZ", "BAD", "BAD (Japanese Ver.)", "ATEEZ"),
+        ("Taylor Swift", "Style", "Taylor Swift - Style (Taylor's Version)", "Taylor Swift"),
     ],
 )
 def test_another_recording_is_refused(artist, title, video, channel):
@@ -81,6 +85,14 @@ def test_another_recording_is_refused(artist, title, video, channel):
 )
 def test_the_length_has_to_fit(seconds, length_s, fits):
     assert _fits("A", "Song", _video("A - Song", seconds=seconds), length_s) is fits
+
+
+def test_a_title_without_unexplained_words_is_preferred():
+    strange = _video("ILLIT - Magnetic (좌우음성)", "ILLIT", seconds=160)
+    plain = _video("ILLIT - Magnetic (Official Audio)", "Somebody", seconds=170)
+
+    assert choose_result([strange, plain], "ILLIT", "Magnetic", 160) is plain
+    assert choose_result([strange], "ILLIT", "Magnetic", 160) is strange
 
 
 def test_the_closest_length_wins_and_then_the_artists_own_channel():

@@ -34,6 +34,7 @@ _OTHER_VERSION = re.compile(
     r"|nightcore|slowed|sped up|reverb|8d|432 ?hz|hours?|loop(?:ed)?|extended|short|shorts"
     r"|a ?cap+el+a|(?:only|isolated|no) vocals?|vocals? only|bass boosted|piano|orchestral|parody"
     r"|choreography|dance (?:practice|performance)"
+    r"|(?!(?:album|single|original|official|full|audio|video|mv|lyrics?|explicit|remaster(?:ed)?)\b)\w+ version"
     r"|teaser|trailer|preview|snippet|reaction|tutorial|lesson|full album)\b"
 )
 
@@ -46,7 +47,7 @@ def _fold(name: str) -> str:
     decomposed = unicodedata.normalize("NFKD", name.casefold())
     plain = "".join(c for c in decomposed if not unicodedata.combining(c))
     plain = re.sub(r"['’`]", "", plain).replace("&", " and ")
-    return re.sub(r"[\W_]+", " ", plain).strip()
+    return re.sub(r"\bver\b", "version", re.sub(r"[\W_]+", " ", plain)).strip()
 
 
 def _fold_artist(name: str) -> str:
@@ -106,6 +107,11 @@ def _names_title(video_title: str, title: str, artist: str, by_artist: bool) -> 
     )
 
 
+def _is_plain(folded_title: str, wanted_words: str) -> bool:
+    """Whether the video title says nothing but the wanted names and noise."""
+    return not set(folded_title.split()) - set(wanted_words.split()) - _NOISE
+
+
 def choose_result(
     results: Sequence[Dict[str, Any]], artist: str, title: str, length_s: Optional[float] = None
 ) -> Optional[Dict[str, Any]]:
@@ -119,12 +125,13 @@ def choose_result(
         length_s: Length of the recording, None when unknown
 
     Returns:
-        The result closest in length, the artist's own channel before others,
-        or None when no result fits
+        A result whose title has no unexplained words before the others, then
+        the closest in length, then the artist's own channel. None when no
+        result fits
     """
     wanted_artist = _fold_artist(artist)
     wanted_words = f"{_fold(artist)} {_fold(title)}"
-    fitting: List[tuple[int, bool, int]] = []
+    fitting: List[tuple[bool, int, bool, int]] = []
 
     for position, result in enumerate(results):
         video_title, channel = str(result["title"]), str(result["uploader"])
@@ -149,7 +156,8 @@ def choose_result(
             continue
         if not _names_title(video_title, title, wanted_artist, by_artist):
             continue
-        # Steps of 5 seconds: a smaller difference says nothing.
-        fitting.append((int(difference // 5), not by_artist, position))
+        # No list knows every word for another version, so extra words count
+        # against a video. Steps of 5 seconds: a smaller difference says nothing.
+        fitting.append((not _is_plain(folded, wanted_words), int(difference // 5), not by_artist, position))
 
-    return results[min(fitting)[2]] if fitting else None
+    return results[min(fitting)[3]] if fitting else None
