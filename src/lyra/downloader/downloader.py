@@ -270,6 +270,7 @@ class Downloader:
             "--embed-metadata",
             "--embed-thumbnail",
             "--output", output_template,
+            "--print", "after_move:filepath",
             query_or_url
         ]
         
@@ -286,12 +287,16 @@ class Downloader:
             logger.debug(f"yt-dlp completed: {result.stdout}")
 
             # A search without results also exits 0, so only the file is proof.
-            if not os.path.exists(expected_output_path):
+            # yt-dlp reports where it is, because it may alter the name: it
+            # expands "$HOME" in a title, for one.
+            candidates = [expected_output_path, *result.stdout.splitlines()]
+            actual_path = next((path for path in candidates if os.path.isfile(path)), None)
+            if actual_path is None:
                 logger.error(f"yt-dlp produced no file for '{artist} - {title}'")
                 return False
 
             self.metadata_handler.apply_metadata(
-                expected_output_path,
+                actual_path,
                 artist,
                 title,
                 album=album,
@@ -301,8 +306,8 @@ class Downloader:
                 track_number=track_number
             )
 
-            self.last_downloaded_path = expected_output_path
-            logger.info(f"Successfully downloaded '{artist} - {title}' to {expected_output_path}")
+            self.last_downloaded_path = actual_path
+            logger.info(f"Successfully downloaded '{artist} - {title}' to {actual_path}")
             return True
         except subprocess.CalledProcessError as e:
             logger.error(f"yt-dlp failed: {e.stderr}")
