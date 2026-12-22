@@ -55,7 +55,6 @@ src/lyra/
 ├── main.py                  # CLI entry point
 ├── config.py                # Configuration management
 ├── logging_config.py        # Logging setup
-├── utils.py                 # Utility functions
 │
 ├── database/                # Database abstraction layer
 │   ├── __init__.py
@@ -181,7 +180,6 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 - Methods:
   - `get_recommended_recording_mbids()`: Raw MBID list
   - `get_recommendations()`: Recordings with title and credited artists
-  - `get_top_tracks_for_artist()`: Artist's top tracks
 
 **MusicBrainzClient** (`musicbrainz.py`):
 - Comprehensive recording search

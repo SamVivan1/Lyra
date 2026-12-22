@@ -148,7 +148,7 @@ def test_dry_interactive_session_starts_no_subprocess(db, tmp_path, monkeypatch)
 
 def test_wet_interactive_download_still_records(db):
     """The single code path must still do the real work outside dry run."""
-    downloader = MagicMock()
+    downloader = MagicMock(last_downloaded_path="/music/A/B.mp3")
     downloader.download_manual.return_value = True
     cli = InteractiveDownloader(
         downloader=downloader, db_integration=CLIDatabaseIntegration(db_connection=db)

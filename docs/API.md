@@ -64,20 +64,6 @@ recommendations = client.get_recommendations()
 # ]
 ```
 
-#### get_top_tracks_for_artist(artist: str) → List[str]
-
-Get top tracks for specific artist.
-
-**Parameters**:
-- `artist`: Artist name
-
-**Returns**: List of track titles
-
-```python
-tracks = client.get_top_tracks_for_artist('The Beatles')
-# ['Yesterday', 'Something', 'Come Together', ...]
-```
-
 ### Rate Limiting
 
 Default: 2 seconds between requests. Configure via:
@@ -177,15 +163,6 @@ Get list of artists already in Lidarr.
 existing = client.get_existing_artists()
 # ['The Beatles', 'Pink Floyd', 'Led Zeppelin', ...]
 ```
-
-#### get_missing_tracks(artist_id: int) → List[Dict]
-
-Get missing tracks for artist.
-
-**Parameters**:
-- `artist_id`: Lidarr artist ID
-
-**Returns**: List of missing track info
 
 ### Rate Limiting
 

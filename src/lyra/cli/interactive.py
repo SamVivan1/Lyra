@@ -410,7 +410,9 @@ class InteractiveDownloader:
                 if HAS_RICH else "\nDRY RUN — nothing was downloaded or recorded."
             )
         elif success:
-            self.db_integration.record_manual_download(artist, title, album=album)
+            self.db_integration.record_manual_download(
+                artist, title, album=album, file_path=self.downloader.last_downloaded_path
+            )
             self._print(
                 "[bold green]✓ Download successful![/bold green]" if HAS_RICH else "\n✓ Download successful!"
             )

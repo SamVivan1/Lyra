@@ -126,27 +126,3 @@ class LidarrClient(BaseAPIClient):
             logger.info(f"Successfully added artist '{best_match.get('artistName')}'")
             return True
         return False
-
-    def get_missing_artists(self) -> List[str]:
-        """
-        Get artists with missing content in Lidarr.
-        
-        Returns:
-            List of artist names with missing albums/tracks
-        """
-        logger.info("Fetching missing content from Lidarr")
-        data = self._get("/api/v1/wanted/missing", params={"pageSize": 1000})
-        
-        if data is None:
-            return []
-        
-        records = data.get("records", [])
-        missing_artists = set()
-        
-        for record in records:
-            artist = record.get("artist", {})
-            artist_name = artist.get("artistName")
-            if artist_name:
-                missing_artists.add(artist_name)
-        
-        return list(missing_artists)

@@ -21,7 +21,8 @@ def test_run_fallback_completes_missing_track(tmp_path):
         cursor.execute("UPDATE tracked_tracks SET added_at = ?, updated_at = ?", (old_timestamp, old_timestamp))
         conn.commit()
 
-    orchestrator = FallbackOrchestrator(state_manager=state_manager, downloader=MagicMock())
+    downloader = MagicMock(last_downloaded_path="/music/Fallback Artist/Fallback Song.mp3")
+    orchestrator = FallbackOrchestrator(state_manager=state_manager, downloader=downloader)
     orchestrator.downloader.download_track.return_value = True
 
     orchestrator.run_fallback(dry_run=False)

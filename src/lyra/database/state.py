@@ -61,7 +61,7 @@ class StateManager:
         recording_mbid: Optional[str] = None,
         file_path: Optional[str] = None,
         added_at: Optional[str] = None
-    ) -> bool:
+    ) -> Optional[bool]:
         """
         Record a track in the local library cache, refreshing an existing row.
 
@@ -74,7 +74,8 @@ class StateManager:
         What the conflict update refreshes, and what it must not:
 
         * ``file_path`` follows the new scan, which is the whole point: the row
-          has to point at where the file is now.
+          has to point at where the file is now. A caller that does not know the
+          path leaves the known one in place.
         * ``album`` is only filled in when the new scan knows one, so a scan that
           could not read tags does not erase what an earlier one found.
         * ``recording_mbid`` is kept when the row already has one and filled from
@@ -97,7 +98,7 @@ class StateManager:
 
         Returns:
             True if a new row was inserted, False if an existing row was
-            refreshed (or the write failed)
+            refreshed, None if the write failed
         """
         if self.dry_run:
             logger.info(f"[DRY RUN] Not adding local track '{artist} - {title}'")
@@ -123,7 +124,7 @@ class StateManager:
                     VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(artist COLLATE NOCASE, title COLLATE NOCASE)
                     DO UPDATE SET
-                        file_path = excluded.file_path,
+                        file_path = COALESCE(excluded.file_path, local_library.file_path),
                         album = COALESCE(excluded.album, local_library.album),
                         recording_mbid = COALESCE(
                             local_library.recording_mbid, excluded.recording_mbid
@@ -133,7 +134,7 @@ class StateManager:
                 return not already_present
         except sqlite3.Error as e:
             logger.error(f"Failed to add local track '{artist} - {title}': {e}")
-            return False
+            return None
 
     def track_exists(
         self,
@@ -195,23 +196,6 @@ class StateManager:
         except sqlite3.Error as e:
             logger.error(f"Failed to read indexed file paths: {e}")
             return set()
-
-    def local_library_populated(self) -> bool:
-        """
-        Check if local library has been indexed.
-        
-        Returns:
-            True if local_library table has entries, False otherwise
-        """
-        try:
-            with self.db.get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute('SELECT COUNT(1) FROM local_library')
-                count = cursor.fetchone()[0]
-                return count > 0
-        except sqlite3.Error as e:
-            logger.error(f"Failed to check local library population: {e}")
-            return False
 
     def clear_local_library(self) -> bool:
         """

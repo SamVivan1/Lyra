@@ -35,7 +35,7 @@ Details: `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/CONFIGURATION.md`.
 
 ```bash
 pip install -e ".[dev]"
-pytest --cov=lyra.database --cov-fail-under=70
+pytest --cov=lyra --cov-fail-under=80
 ruff check src tests
 mypy src
 docker build .

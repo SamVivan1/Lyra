@@ -71,14 +71,16 @@ class CLIDatabaseIntegration:
         """
         logger.info(f"Recording manual download: '{artist} - {title}'")
         
-        success = self.state_manager.add_local_track(
+        result = self.state_manager.add_local_track(
             artist,
             title,
             album=album,
             file_path=file_path,
             added_at=self.state_manager._now_iso()
         )
-        
+        # False means "refreshed a row that was already there"; only None is a failure.
+        success = result is not None
+
         if success:
             logger.info(f"Recorded download in local library: '{artist} - {title}'")
         else:
