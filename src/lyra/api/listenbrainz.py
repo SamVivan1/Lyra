@@ -61,7 +61,7 @@ class ListenBrainzClient(BaseAPIClient):
         
         headers = {
             "Accept": "application/json",
-            "User-Agent": "Lyra/1.0 (Music Automation)"
+            "User-Agent": Config.user_agent()
         }
         if self.token:
             headers["Authorization"] = f"Token {self.token}"

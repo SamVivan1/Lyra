@@ -113,13 +113,29 @@ class Config:
     # Application Configuration
     RECOMMENDATIONS_PER_RUN: int = _number("RECOMMENDATIONS_PER_RUN", 50, int)
     MAX_ARTISTS_PER_RUN: int = _number("MAX_ARTISTS_PER_RUN", 5, int)
+    # Lidarr searches the whole discography of each, so a loop needs a limit too.
+    MAX_ARTISTS_PER_DAY: int = _number("MAX_ARTISTS_PER_DAY", 5, int)
     FALLBACK_HOURS: int = _number("FALLBACK_HOURS", 24, int)
     FALLBACK_MAX_ATTEMPTS: int = _number("FALLBACK_MAX_ATTEMPTS", 5, int)
     FALLBACK_MAX_PER_RUN: int = _number("FALLBACK_MAX_PER_RUN", 10, int)
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
+
+    # Unattended Operation
+    NOTIFY_URL: str = os.getenv("NOTIFY_URL", "").strip()
+    JOB_TIMEOUT_HOURS: float = _number("JOB_TIMEOUT_HOURS", 6.0, float)
+    BACKUP_KEEP: int = _number("BACKUP_KEEP", 7, int)
+    YTDLP_AUTO_UPDATE: bool = os.getenv("YTDLP_AUTO_UPDATE", "").strip().lower() not in ("0", "false", "no", "off")
     
     # API Rate Limiting
     API_RATE_LIMIT_DELAY: float = _number("API_RATE_LIMIT_DELAY", 2.0, float)
+
+    # MusicBrainz asks every application for an address to reach its operator at.
+    MUSICBRAINZ_CONTACT: str = os.getenv("MUSICBRAINZ_CONTACT", "").strip()
+
+    @classmethod
+    def user_agent(cls) -> str:
+        """The name Lyra gives itself at ListenBrainz and MusicBrainz."""
+        return f"Lyra/1.0 ({cls.MUSICBRAINZ_CONTACT or 'Music Automation'})"
 
     @classmethod
     def validate(cls) -> None:

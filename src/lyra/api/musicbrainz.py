@@ -8,6 +8,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from ..config import Config
 from .base import APIError, BaseAPIClient
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ class MusicBrainzClient(BaseAPIClient):
         """
         headers = {
             "Accept": "application/json",
-            "User-Agent": "Lyra/1.0 (Music Automation)"
+            "User-Agent": Config.user_agent()
         }
         super().__init__(base_url, headers=headers, rate_limit_delay=rate_limit_delay)
 

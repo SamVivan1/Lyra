@@ -113,7 +113,8 @@ class ApplicationOrchestrator:
         the POST to Lidarr, which no store can intercept.
 
         Args:
-            limit: Maximum number of artists to add per run
+            limit: Maximum number of artists to add per run, further
+                limited by what ``MAX_ARTISTS_PER_DAY`` leaves
             dry_run: If True, don't post to Lidarr (or-ed with the
                 orchestrator's own flag; the stores own every other write)
             
@@ -143,18 +144,30 @@ class ApplicationOrchestrator:
         # A recording credits an artist under any name ("Kenshi Yonezu"), and
         # Lidarr has one ("米津玄師"). Its name is the one the library uses.
         lidarr_names = self.lidarr_client.get_existing_artists()
+        self.lidarr_client.check_settings()
         known_artists = {name.lower() for name in lidarr_names.values()}
         known_artists |= {name.lower() for name in self.state_manager.get_tracked_artists()}
 
+        if Config.MAX_ARTISTS_PER_DAY > 0:
+            left_today = max(0, Config.MAX_ARTISTS_PER_DAY - self.state_manager.count_artists_added_today())
+            if left_today < limit:
+                logger.info(f"{left_today} of {Config.MAX_ARTISTS_PER_DAY} artists per day left")
+                limit = left_today
+
         added_count = 0
         for recommendation in recommendations:
-            if added_count >= limit:
-                logger.info(f"Reached limit of {limit} artists per run")
-                break
-
             title = recommendation.title
             main = recommendation.artists[0]
             if main.name.lower() == "various artists":
+                continue
+            # A new artist waits for a later run, and its track with it. The
+            # tracks of known artists go on: they cost Lidarr nothing.
+            if (
+                added_count >= limit
+                and main.mbid not in lidarr_names
+                and main.name.lower() not in known_artists
+            ):
+                logger.debug(f"Limit of new artists reached; '{main.name}' waits")
                 continue
 
             for artist in recommendation.artists:

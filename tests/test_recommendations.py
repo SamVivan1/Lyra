@@ -94,6 +94,9 @@ class _Lidarr:
     def get_existing_artists(self):
         return self.existing
 
+    def check_settings(self):
+        pass
+
     def add_artist(self, name, artist_mbid=None):
         self.asked.append((name, artist_mbid))
         if name in self.fails:

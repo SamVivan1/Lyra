@@ -66,9 +66,13 @@ Found by a second audit on the same day, about running unattended:
 - Only a download with a progress callback runs through `Popen`; the batch path still uses `subprocess.run`.
 - The coverage gate covers the whole package at 80 %.
 - The loop writes how its last job ended to `lyra.health`, and the health check reads it. One failed job is enough for `unhealthy`; a failure of a single track is not. A dry run writes nothing there. A run stopped by an outage now also makes a single run exit with 1.
+- A hung job is ended by a timer thread with `os._exit`, because nothing else ends a thread that hangs; Docker restarts the process. Only a change between working and failing is reported to `NOTIFY_URL`, and an undelivered message is sent again after the next job.
+- `yt-dlp` updates go to a folder per version next to the database, because the container cannot write to its own packages. The newest of these and the image's is used.
+- `MAX_ARTISTS_PER_DAY` counts the rows of `artists` from the last 24 hours. Past a limit, tracks of unknown artists are not tracked, or YouTube would get them before Lidarr.
+- Lidarr answers 400 to a wrong root folder or profile as well as to an artist it refuses, so the settings are compared first and a mismatch fails the job.
 
 ## Next step
 
-Every audit finding is fixed. The queue check read a real Lidarr's queue on 2026-12-22; adding an artist to a real Lidarr is still untested.
+Every audit finding is fixed. On 2026-12-22 the whole loop ran in a container against a real, empty Lidarr 3.1.6, with recommendations from a stand-in for ListenBrainz: `yt-dlp` update, backup, adding an artist, a YouTube fallback, and the message about a wrong root folder.
 
-Still open from the design: a contact in the MusicBrainz `User-Agent`, and `--repair-db` refusing a healthy database.
+Next: run it on the real host with `NOTIFY_URL` set, and watch the first days.

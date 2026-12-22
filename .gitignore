@@ -21,3 +21,7 @@ htmlcov/
 .superpowers/
 *.egg-info/
 .testdata/
+# Written next to the database by the loop.
+/backups/
+/yt-dlp/
+lyra.health

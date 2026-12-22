@@ -23,6 +23,8 @@ The startup log says which file was used.
   to `50`; ListenBrainz offers up to 1000. More means more new artists, and Lidarr searches for the
   whole discography of each.
 - `MAX_ARTISTS_PER_RUN`: Maximum number of artists to add per session.
+- `MAX_ARTISTS_PER_DAY`: Maximum number of artists to add in 24 hours, over all runs. Defaults to `5`;
+  `0` sets no daily limit. Recommendations by artists past the limit wait for a later run.
 - `FALLBACK_HOURS`: How long a track may wait for an album Lidarr is downloading, or for an artist
   Lidarr could not be given. Defaults to `24`; `0` never waits. A track Lidarr is not downloading
   does not wait at all.
@@ -31,6 +33,18 @@ The startup log says which file was used.
   The wait between attempts doubles from 1 hour up to 24 hours.
 - `LOG_LEVEL`: Logging verbosity: `DEBUG`, `INFO`, `WARNING` or `ERROR`, in any case. Defaults to `INFO`.
 - `API_RATE_LIMIT_DELAY`: Time in seconds to wait between API requests.
+- `MUSICBRAINZ_CONTACT`: E-mail address or web page sent in the `User-Agent` to MusicBrainz and
+  ListenBrainz, so that they can reach you. Not sent by default.
+
+These concern the loop only:
+
+- `NOTIFY_URL`: Address that gets a plain text POST when the loop starts to fail and when it works
+  again, for example an [ntfy](https://ntfy.sh) topic. Nothing is sent by default. Whoever knows
+  the address can read the messages, so keep it secret.
+- `JOB_TIMEOUT_HOURS`: A job that runs longer is taken for hung, and the process ends with 1 so that
+  Docker starts it again. Defaults to `6`; `0` never ends it. Raise it together with `FALLBACK_MAX_PER_RUN`.
+- `BACKUP_KEEP`: Daily database backups to keep. Defaults to `7`; `0` makes none.
+- `YTDLP_AUTO_UPDATE`: Install newer `yt-dlp` releases from PyPI once a day. Defaults to `true`.
 - `MUSIC_DIR_1`, `MUSIC_DIR_2`, `MUSIC_DIR_3`: Host directories that `docker-compose.yml` mounts,
   each at the same path in the container. Read by Docker Compose only. They must differ.
 
@@ -48,6 +62,7 @@ LIBRARY_PATH=/mnt/Storage2/data/media/Music:/mnt/Storage1/data/media/Music
 DOWNLOAD_PATH=/DATA/Downloads
 RECOMMENDATIONS_PER_RUN=50
 MAX_ARTISTS_PER_RUN=5
+MAX_ARTISTS_PER_DAY=5
 FALLBACK_HOURS=24
 FALLBACK_MAX_ATTEMPTS=5
 FALLBACK_MAX_PER_RUN=10
