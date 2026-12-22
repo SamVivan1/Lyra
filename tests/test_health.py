@@ -56,6 +56,7 @@ def loop(db, monkeypatch):
 
         monkeypatch.setattr(main_module, "ApplicationOrchestrator", Orchestrator)
         monkeypatch.setattr(main_module, "setup_logging", lambda level: None)
+        monkeypatch.setattr(main_module.updater, "update", lambda: True)
         monkeypatch.setattr(main_module.time, "sleep", sleep)
         monkeypatch.setattr(signal, "signal", lambda number, handler: None)
         monkeypatch.setattr(Config, "validate", lambda: None)

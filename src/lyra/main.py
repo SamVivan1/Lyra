@@ -6,19 +6,22 @@ Provides CLI argument parsing and orchestration entry point.
 
 import argparse
 import logging
+import os
 import signal
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
-from . import health
+from . import health, notify
 from .api.base import APIError
 from .config import Config
-from .database.connection import DatabaseConnection
+from .database.connection import DatabaseConnection, integrity_ok
 from .database.errors import DatabaseCorruptError, DatabaseFileError
-from .database.maintenance import repair_database
+from .database.maintenance import back_up_daily, repair_database
+from .downloader import updater
 from .logging_config import configure_root_logger, setup_logger
 from .orchestrator import ApplicationOrchestrator
 
@@ -28,6 +31,8 @@ from .orchestrator import ApplicationOrchestrator
 logger = logging.getLogger("lyra.main")
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+YTDLP_UPDATE_INTERVAL_S = 24 * 3600
 
 
 def setup_logging(log_level: str = "INFO") -> None:
@@ -46,7 +51,45 @@ def _exit_on_sigterm() -> None:
     signal.signal(signal.SIGTERM, lambda _number, _frame: sys.exit(128 + signal.SIGTERM))
 
 
-def repair_database_mode(db_path: str) -> int:
+def _end_hung_process(dry_run: bool) -> None:
+    """
+    End the process from a second thread, because a job no longer returns.
+
+    Docker starts the container again. ``os._exit`` is the only exit left: a
+    normal one waits for the thread that hangs.
+    """
+    try:
+        logger.critical(f"The job has not ended after {Config.JOB_TIMEOUT_HOURS:g} hours; ending the process")
+        if not dry_run:
+            health.record(False)
+            notify.send("Lyra: a job hung and the process was ended. Docker starts it again.")
+    finally:
+        os._exit(1)
+
+
+def _maintain(update_due: bool) -> Tuple[bool, bool]:
+    """
+    Do the daily work around the jobs of the loop.
+
+    Args:
+        update_due: Whether to look for a newer yt-dlp
+
+    Returns:
+        Whether the backup is in order, and whether yt-dlp was looked after. An
+        update that failed is only tried again: the old version may still work.
+    """
+    updated = update_due and Config.YTDLP_AUTO_UPDATE and updater.update()
+    try:
+        backup = back_up_daily(Path(Config.DB_PATH), Config.BACKUP_KEEP)
+        if backup is not None:
+            logger.info(f"Database backed up to {backup}")
+        return True, updated
+    except DatabaseFileError as e:
+        logger.error(str(e))
+        return False, updated
+
+
+def repair_database_mode(db_path: str, force: bool = False) -> int:
     """
     Back up and rebuild the database file, returning the process exit code.
 
@@ -56,11 +99,18 @@ def repair_database_mode(db_path: str) -> int:
 
     Args:
         db_path: Path of the database file to repair.
+        force: Rebuild a database that is not damaged as well.
 
     Returns:
         0 when the rebuilt database passes its integrity check, 1 otherwise.
     """
     try:
+        if not force and integrity_ok(db_path):
+            logger.error(
+                f"The database at {db_path} is not damaged, and --repair-db would empty it. "
+                "Nothing was changed. Add --force to rebuild it anyway."
+            )
+            return 1
         report = repair_database(Path(db_path))
     except (DatabaseCorruptError, DatabaseFileError, sqlite3.Error) as e:
         # sqlite3.Error is included so a rebuild failure can never escape as a
@@ -275,7 +325,12 @@ Examples:
     parser.add_argument(
         "--repair-db",
         action="store_true",
-        help="Back up the database file and rebuild it empty, then exit"
+        help="Back up a damaged database file and rebuild it empty, then exit"
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="With --repair-db: rebuild the database even when it is not damaged"
     )
 
     args = parser.parse_args()
@@ -307,7 +362,7 @@ Examples:
     # Explicit repair runs before any other mode. It has to: the file it repairs
     # may be one that normal startup cannot open at all.
     if args.repair_db:
-        return repair_database_mode(Config.DB_PATH)
+        return repair_database_mode(Config.DB_PATH, force=args.force)
 
     _exit_on_sigterm()
 
@@ -327,6 +382,10 @@ Examples:
     # Initialize components
     db_connection = _open_initialised_database(Config.DB_PATH)
     if db_connection is None:
+        # Docker starts the loop again and again, so this is said only once.
+        if args.loop and not args.dry_run and health.last_succeeded() is not False:
+            health.record(False)
+            notify.send("Lyra cannot open its database and does not start. See the log.")
         return 1
     # The dry-run flag is a property of the stores the orchestrator builds, so
     # it is handed over once here: every write path below then inherits it.
@@ -372,16 +431,36 @@ Examples:
     # Loop mode
     if args.loop:
         logger.info(f"Running in loop mode, interval: {args.interval} seconds")
+        # What the operator was last told. A message that could not be sent is
+        # tried again after the next job: the outage may have stopped it as well.
+        reported = health.last_succeeded() is not False
+        updated_at: Optional[float] = None
         if not args.dry_run:
             health.clear()
         while True:
             succeeded = False
+            watchdog = threading.Timer(Config.JOB_TIMEOUT_HOURS * 3600, _end_hung_process, [args.dry_run])
+            watchdog.daemon = True
+            if Config.JOB_TIMEOUT_HOURS > 0:
+                watchdog.start()
             try:
-                succeeded = run_job()
+                maintained = True
+                if not args.dry_run:
+                    update_due = updated_at is None or time.monotonic() - updated_at >= YTDLP_UPDATE_INTERVAL_S
+                    maintained, updated = _maintain(update_due)
+                    if updated:
+                        updated_at = time.monotonic()
+                succeeded = run_job() and maintained
             except Exception as e:
                 logger.error(f"Error in job execution: {e}", exc_info=True)
+            finally:
+                watchdog.cancel()
             if not args.dry_run:
                 health.record(succeeded)
+                if succeeded != reported and notify.send(
+                    "Lyra works again." if succeeded else "Lyra: the last job failed. See the log."
+                ):
+                    reported = succeeded
 
             logger.info(f"Next run in {args.interval} seconds...")
             time.sleep(args.interval)

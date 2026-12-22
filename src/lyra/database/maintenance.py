@@ -1,7 +1,7 @@
 """
-Explicit database maintenance: backup and repair.
+Database maintenance: backup and repair.
 
-Nothing here runs on its own. Startup never repairs a database, because a file
+Only the daily backup runs on its own, and it reads the database. Startup never repairs a database, because a file
 that fails a query is not proof of corruption and a locked file is not damaged
 at all. The destructive part -- moving the old file aside and rebuilding an
 empty schema -- happens only when an operator asks for it with
@@ -10,10 +10,13 @@ empty schema -- happens only when an operator asks for it with
 
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -128,6 +131,59 @@ def backup_database(db_path: Path) -> Path:
     except OSError as e:
         raise DatabaseFileError(db_path, "back up", e) from e
     return backup_path
+
+
+def back_up_daily(db_path: Path, keep: int) -> Optional[Path]:
+    """
+    Copy the database to ``backups/<name>-<date>.db`` unless today's copy exists.
+
+    SQLite makes the copy, so it is consistent while others write. It is put in
+    place only after its integrity check, and only then the oldest are removed.
+
+    Args:
+        db_path: Path of the database file to back up.
+        keep: How many daily copies stay; 0 makes none and removes none.
+
+    Returns:
+        Path of the new copy, or None when there was nothing to do.
+
+    Raises:
+        DatabaseFileError: If the copy could not be made or is damaged.
+    """
+    if keep <= 0:
+        return None
+    db_path = Path(db_path)
+    folder = db_path.with_name("backups")
+    target = folder / f"{db_path.stem}-{date.today().isoformat()}.db"
+    if target.exists():
+        return None
+
+    partial = target.with_suffix(".partial")
+    try:
+        folder.mkdir(exist_ok=True)
+        partial.unlink(missing_ok=True)
+        # Read-only, because connecting would create a missing database.
+        source_uri = f"{db_path.absolute().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(source_uri, uri=True)) as source, closing(sqlite3.connect(partial)) as copy:
+            source.backup(copy)
+            # One file that stands alone, without a -wal next to it.
+            copy.execute("PRAGMA journal_mode=DELETE")
+        if not integrity_ok(partial):
+            raise DatabaseFileError(db_path, "back up", "the copy failed PRAGMA integrity_check")
+        os.replace(partial, target)
+
+        dated = re.compile(re.escape(db_path.stem) + r"-\d{4}-\d{2}-\d{2}\.db")
+        copies = sorted(path for path in folder.iterdir() if dated.fullmatch(path.name))
+        for old in copies[:-keep]:
+            old.unlink()
+    except (sqlite3.Error, OSError) as e:
+        raise DatabaseFileError(db_path, "back up", str(e)) from e
+    finally:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning(f"Could not remove {partial}: {e}")
+    return target
 
 
 def repair_database(db_path: Path) -> RepairReport:

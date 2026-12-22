@@ -121,7 +121,7 @@ lyra --interactive    # download by hand
 | `--retry-dead` | Try the tracks again that were given up |
 | `--rescan` | Read the whole library again |
 | `--log-level LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR` |
-| `--repair-db` | Back up the database, replace it with an empty one, and exit |
+| `--repair-db` | Back up a damaged database, replace it with an empty one, and exit. With `--force`, also a healthy one |
 
 A single run exits with 1 when ListenBrainz, Lidarr or YouTube cannot be reached, or the library is missing.
 
@@ -172,4 +172,4 @@ The tests need no network and no credentials. They target Linux; a few fail on W
 
 Download only what you have the right to, and follow the terms of the services you use.
 
-Lyra is released under the MIT license, as declared in `pyproject.toml`.
+Lyra is released under the MIT license, see [LICENSE](LICENSE).

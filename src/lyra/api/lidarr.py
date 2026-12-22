@@ -86,6 +86,34 @@ class LidarrClient(BaseAPIClient):
             for artist in data if artist.get("foreignArtistId") and artist.get("artistName")
         }
 
+    def check_settings(self) -> None:
+        """
+        Compare the settings an artist is added with to what Lidarr has.
+
+        Lidarr answers a wrong root folder or profile with the same status as an
+        artist it refuses. Unchecked, no artist would ever be added, and nothing
+        but the log would say so.
+
+        Raises:
+            APIError: When Lidarr does not know one of them, or cannot be asked
+        """
+        problems = []
+        folders = [str(item.get("path") or "") for item in self._get("/api/v1/rootfolder") or []]
+        if Config.LIDARR_ROOT_FOLDER_PATH.rstrip("/\\") not in [path.rstrip("/\\") for path in folders]:
+            problems.append(
+                f"LIDARR_ROOT_FOLDER_PATH={Config.LIDARR_ROOT_FOLDER_PATH} (Lidarr has {', '.join(folders) or 'none'})"
+            )
+        for setting, wanted, endpoint in (
+            ("QUALITY_PROFILE_ID", Config.QUALITY_PROFILE_ID, "/api/v1/qualityprofile"),
+            ("METADATA_PROFILE_ID", Config.METADATA_PROFILE_ID, "/api/v1/metadataprofile"),
+        ):
+            profiles = {item.get("id"): item.get("name") for item in self._get(endpoint) or []}
+            if wanted not in profiles:
+                known = ", ".join(f"{number} = {name}" for number, name in profiles.items())
+                problems.append(f"{setting}={wanted} (Lidarr has {known or 'none'})")
+        if problems:
+            raise APIError(f"Lidarr does not know these settings: {'; '.join(problems)}")
+
     def get_queued_tracks(self, artists: Collection[str]) -> List[QueuedTrack]:
         """
         List the tracks of the albums Lidarr is downloading right now.

@@ -10,7 +10,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -20,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ..config import Config
 from ..database.library_scanner import AUDIO_EXTENSIONS, STAGING_PREFIX
+from . import updater
 from .metadata_handler import MetadataHandler
 from .search_match import choose_result
 
@@ -273,10 +273,9 @@ class Downloader:
         Get base yt-dlp command with cookies support if available.
         
         Returns:
-            List starting with the yt-dlp module and optional cookie paths
+            List starting with yt-dlp and optional cookie paths
         """
-        # The module, not the script: that is found without the environment on PATH.
-        cmd = [sys.executable, "-m", "yt_dlp"]
+        cmd = updater.command()
         cookies_paths = ["/app/data/cookies.txt", "data/cookies.txt", "cookies.txt"]
         
         for cookies_path in cookies_paths:

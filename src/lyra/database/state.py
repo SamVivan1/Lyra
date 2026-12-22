@@ -8,7 +8,7 @@ import json
 import logging
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional, Set, Union
 
@@ -274,6 +274,19 @@ class StateManager:
         except sqlite3.Error as e:
             logger.error(f"Failed to add artist '{artist_name}': {e}")
             return False
+
+    def count_artists_added_today(self) -> int:
+        """
+        Count the artists added in the last 24 hours.
+
+        Raises:
+            sqlite3.Error: When it cannot be counted. An answer of 0 would lift
+                the daily limit.
+        """
+        since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        with self.db.get_connection() as conn:
+            row = conn.execute("SELECT count(*) FROM artists WHERE added_at > ?", (since,)).fetchone()
+            return int(row[0])
 
     def get_tracked_artists(self) -> List[str]:
         """

@@ -315,7 +315,7 @@ def test_a_failed_rebuild_leaves_the_original_database_and_names_the_backup(
     monkeypatch.setattr(maintenance, "DatabaseConnection", _FailingRebuildConnection)
 
     with caplog.at_level(logging.ERROR):
-        exit_code = main_module.repair_database_mode(str(db_path))
+        exit_code = main_module.repair_database_mode(str(db_path), force=True)
 
     assert exit_code != 0
     backups = list(tmp_path.glob("live.db.backup-*"))
@@ -346,4 +346,22 @@ def test_repair_of_a_missing_database_creates_one(tmp_path):
         }
     assert {"artists", "local_library", "tracked_tracks"} <= tables
     assert not list(tmp_path.glob("fresh.db.backup-*")), "nothing to back up"
-    assert main_module.repair_database_mode(str(db_path)) == 0
+    assert main_module.repair_database_mode(str(tmp_path / "other.db")) == 0
+
+
+def test_a_healthy_database_is_only_rebuilt_with_force(tmp_path, monkeypatch, caplog):
+    db_path = tmp_path / "live.db"
+    DatabaseConnection(db_path).initialize()
+    before = db_path.read_bytes()
+    monkeypatch.setattr(Config, "DB_PATH", str(db_path))
+    monkeypatch.setattr(main_module, "setup_logging", lambda *_a, **_k: None)
+
+    monkeypatch.setattr(sys, "argv", ["lyra", "--repair-db"])
+    assert main_module.main() == 1
+    assert "--force" in caplog.text
+    assert db_path.read_bytes() == before
+    assert not list(tmp_path.glob("live.db.backup-*"))
+
+    monkeypatch.setattr(sys, "argv", ["lyra", "--repair-db", "--force"])
+    assert main_module.main() == 0
+    assert list(tmp_path.glob("live.db.backup-*"))

@@ -3,6 +3,12 @@ services:
     build: .
     container_name: lyra
     restart: unless-stopped
+    # Docker keeps the container's output without a limit by default.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     network_mode: host
     dns:
       - 8.8.8.8

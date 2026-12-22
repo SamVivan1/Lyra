@@ -10,6 +10,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+from typing import Optional
 
 from .config import Config
 
@@ -22,6 +23,14 @@ FAILED = "failed"
 def status_file() -> Path:
     """The file that holds how the last job ended."""
     return Path(Config.DB_PATH).with_name("lyra.health")
+
+
+def last_succeeded() -> Optional[bool]:
+    """How the last recorded job ended, None when no job is recorded."""
+    try:
+        return status_file().read_text(encoding="utf-8") == OK
+    except OSError:
+        return None
 
 
 def clear() -> None:

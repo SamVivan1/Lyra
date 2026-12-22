@@ -55,6 +55,7 @@ src/lyra/
 ├── main.py                  # CLI entry point
 ├── config.py                # Configuration management
 ├── health.py                # Result of the last job, read by the container health check
+├── notify.py                # Messages to the operator (NOTIFY_URL)
 ├── logging_config.py        # Logging setup
 │
 ├── database/                # Database abstraction layer
@@ -343,7 +344,7 @@ All configuration via environment variables (see `.env.example`):
 - **ListenBrainz**: API token, server URL
 - **Lidarr**: API key, server URL, quality profile ID
 - **Paths**: LIBRARY_PATH, DB_PATH, DOWNLOAD_FOLDER
-- **Thresholds**: MAX_ARTISTS_PER_RUN, FALLBACK_HOURS, FALLBACK_MAX_PER_RUN, API_RATE_LIMIT_DELAY
+- **Thresholds**: MAX_ARTISTS_PER_RUN, MAX_ARTISTS_PER_DAY, FALLBACK_HOURS, FALLBACK_MAX_PER_RUN, API_RATE_LIMIT_DELAY
 
 ## Key Design Principles
 

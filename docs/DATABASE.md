@@ -309,14 +309,16 @@ with db.get_connection() as conn:
     ...
 ```
 
-A lock is never treated as corruption: `sqlite3.OperationalError` is re-raised untouched, and only a failing `PRAGMA integrity_check` counts as a damaged file. Repair is explicit (`lyra --repair-db`), never automatic.
+A lock is never treated as corruption: `sqlite3.OperationalError` is re-raised untouched, and only a failing `PRAGMA integrity_check` counts as a damaged file. Repair is explicit (`lyra --repair-db`), never automatic, and it refuses a healthy database unless `--force` is given.
 
 ## Migration and Backup
 
 ### Backup Database
 
+The loop makes a daily copy in `backups/` next to the database, see [Deployment](DEPLOYMENT.md#backups). By hand:
+
 ```bash
-cp music_automation.db "music_automation.db.backup-$(date +%s)"
+sqlite3 music_automation.db ".backup music_automation.db.backup-$(date +%s)"
 ```
 
 `lyra --repair-db` writes its own backup next to the database before it touches anything, so a manual copy is only needed before an intentional reset.
