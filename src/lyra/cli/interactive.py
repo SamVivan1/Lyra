@@ -1,36 +1,66 @@
 """
 Interactive downloader CLI.
 
-Provides interactive menu for manual track downloads and metadata entry.
+The flow of the manual mode: find a track, check its tags, download it. How it
+looks is up to ``io`` and ``views``.
 """
 
 import logging
-import os
 import re
-import sys
-from typing import Any, Dict, List, Optional, Tuple
-
-try:
-    from rich.console import Console
-    HAS_RICH = True
-except ImportError:
-    HAS_RICH = False
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from ..api import MusicBrainzClient
 from ..downloader import Downloader
 from .db_integration import CLIDatabaseIntegration
+from .io import InteractiveIO, create_io
+from .views import METADATA_FIELDS, HomeView, MessageView, ResultsView, ReviewView, clean, count
 
 logger = logging.getLogger(__name__)
+
+SEARCH_LIMIT = 8
+
+# Where the flow goes after a track is dealt with.
+AGAIN = "again"
+BACK = "back"
+MENU = "menu"
+
+
+def _check_required(value: str) -> Union[bool, str]:
+    return True if value.strip() else "This cannot be empty"
+
+
+def _check_track_number(value: str) -> Union[bool, str]:
+    value = value.strip()
+    return True if not value or (value.isdecimal() and int(value) > 0) else "Use a number, such as 7"
+
+
+def _check_date(value: str) -> Union[bool, str]:
+    value = value.strip()
+    return True if not value or re.fullmatch(r"\d{4}(-\d{2}(-\d{2})?)?", value) else "Use 1965 or 1965-06-01"
+
+
+def _check_url(value: str) -> Union[bool, str]:
+    # Also keeps a value that starts with "-" from reaching yt-dlp as an option.
+    value = value.strip()
+    return True if not value or re.match(r"https?://\S+$", value) else "A link starts with http:// or https://"
+
+
+VALIDATORS = {
+    "artist": _check_required,
+    "title": _check_required,
+    "track_number": _check_track_number,
+    "release_date": _check_date,
+}
 
 
 class InteractiveDownloader:
     """
     Interactive CLI for manual track downloads.
-    
-    Provides menu-driven interface for:
+
+    Provides the flow for:
     - YouTube search and download
     - Direct URL download
-    - Metadata entry
+    - Metadata review and correction
     - Database integration
     """
 
@@ -38,33 +68,26 @@ class InteractiveDownloader:
         self,
         downloader: Optional[Downloader] = None,
         db_integration: Optional[CLIDatabaseIntegration] = None,
-        console: Optional[Any] = None,
+        io: Optional[InteractiveIO] = None,
         dry_run: bool = False
     ):
         """
         Initialize InteractiveDownloader.
 
-        Every collaborator that touches the network or the database can be
-        injected, so a test exercises the real class without either. The
-        arguments are keyword-friendly on purpose: the CLI passes the database
-        integration it has already initialised.
+        Every collaborator that touches the network, the database or the
+        terminal can be injected, so a test exercises the real class without
+        them. The arguments are keyword-friendly on purpose: the CLI passes the
+        database integration it has already initialised.
 
         Args:
             downloader: Downloader instance. Creates one if None, carrying the
                 dry-run flag so a simulation reaches no subprocess.
             db_integration: CLIDatabaseIntegration instance. Creates one if None.
-            console: Rich console. Creates one if None and ``rich`` is available.
+            io: Terminal interface. Chosen to fit the terminal if None.
             dry_run: If True, nothing is downloaded, tagged or recorded
         """
         self.dry_run = dry_run
-
-        if console is not None:
-            self.console = console
-        elif HAS_RICH:
-            self.console = Console()
-        else:
-            self.console = None
-
+        self.io = io if io is not None else create_io()
         self.downloader = (
             downloader if downloader is not None else Downloader(dry_run=dry_run)
         )
@@ -73,24 +96,7 @@ class InteractiveDownloader:
             db_integration if db_integration is not None
             else CLIDatabaseIntegration(dry_run=dry_run)
         )
-
-    def _print(self, message: str, style: Optional[str] = None) -> None:
-        """Print message with optional styling."""
-        if self.console and HAS_RICH:
-            self.console.print(message, style=style)
-        else:
-            print(message)
-
-    def _print_literal(self, message: str) -> None:
-        """Print text from outside, such as a video title, without reading it as markup."""
-        if self.console and HAS_RICH:
-            self.console.print(message, markup=False, emoji=False)
-        else:
-            print(message)
-
-    def _clear_screen(self) -> None:
-        """Clear console screen."""
-        os.system('cls' if os.name == 'nt' else 'clear')
+        self.saved: List[str] = []
 
     def _parse_artist_title_from_label(
         self,
@@ -110,13 +116,8 @@ class InteractiveDownloader:
         label = label.strip()
         for delim in [" - ", " – ", " — "]:
             if delim in label:
-                parts = [part.strip() for part in label.split(delim, 1)]
-                if len(parts) == 2:
-                    left = self._clean_label_text(parts[0])
-                    right = self._clean_label_text(parts[1])
-                    if uploader and uploader.lower() != left.lower():
-                        return left, right
-                    return left, right
+                left, right = (self._clean_label_text(part) for part in label.split(delim, 1))
+                return left, right
         return None, None
 
     @staticmethod
@@ -138,94 +139,32 @@ class InteractiveDownloader:
         
         return ' '.join(cleaned.split()).strip()
 
-    def _get_single_character(self) -> str:
-        """Read a single character from stdin without requiring Enter."""
-        if os.name == "nt":
-            import msvcrt
-            # msvcrt is Windows-only; on other platforms its stubs omit getwch.
-            ch = msvcrt.getwch()  # type: ignore[attr-defined]
-            if ch in {"\x00", "\xe0"}:
-                # An arrow key arrives as this prefix and one more character.
-                arrow = msvcrt.getwch()  # type: ignore[attr-defined]
-                return {"H": "k", "P": "j", "M": "l", "K": "h"}.get(arrow, "")
-            return ch
-
-        # Unix-only modules: importing them at the top kept Windows out entirely.
-        import termios
-        import tty
-
-        fd = sys.stdin.fileno()
-        old_settings = termios.tcgetattr(fd)
-        try:
-            tty.setraw(fd)
-            ch = sys.stdin.read(1)
-            if ch == "\x1b":
-                seq = sys.stdin.read(2)
-                if seq == "[A":
-                    return "k"
-                if seq == "[B":
-                    return "j"
-                if seq == "[C":
-                    return "l"
-                if seq == "[D":
-                    return "h"
-            return ch
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-
-    def _select_with_hjkl(self, items: List[str], title: str) -> Optional[int]:
-        """Select an item from a list using hjkl navigation."""
-        if not items:
-            return None
-
-        selected = 0
-        while True:
-            self._clear_screen()
-            self._print(f"\n{title}\n")
-            for index, item in enumerate(items):
-                prefix = ">" if index == selected else " "
-                self._print_literal(f" {prefix} {item}")
-
-            hint = (
-                "\nUse [bold]hjkl[/bold] or arrow keys to navigate, Enter to select, q to cancel."
-                if HAS_RICH
-                else "\nUse hjkl or arrow keys to navigate, Enter to select, q to cancel."
-            )
-            self._print(hint)
-
-            char = self._get_single_character()
-            if char in {"j", "J", "l", "L"}:
-                selected = (selected + 1) % len(items)
-            elif char in {"k", "K", "h", "H"}:
-                selected = (selected - 1) % len(items)
-            elif char in {"\r", "\n"}:
-                return selected
-            elif char in {"q", "Q", "\x03", "\x1b"}:
-                return None
-
-                self._clear_screen()
-
-    def _prompt_field(self, label: str, current_value: Optional[str] = None) -> Optional[str]:
-        prompt = f"{label} [{current_value if current_value else 'none'}]: "
-        value = input(prompt).strip()
-        if value.lower() == "exit":
-            sys.exit(0)
-        return value if value else current_value
+    def _guess_artist_title(self, video: Dict[str, Any]) -> Tuple[str, str]:
+        """Artist and title of a video, from its title or else from its channel."""
+        artist, title = self._parse_artist_title_from_label(
+            video.get("title") or "", video.get("uploader")
+        )
+        if artist and title:
+            return artist, title
+        return video.get("uploader") or "Unknown Artist", video.get("title") or "Unknown Title"
 
     def _lookup_metadata(self, artist: str, title: str) -> Dict[str, Any]:
-        metadata = {
+        """Tags for a track, completed from MusicBrainz where it knows the track."""
+        metadata: Dict[str, Any] = {
             "artist": artist,
             "title": title,
             "album": None,
             "track_number": None,
             "album_artist": None,
             "year": None,
-            "release_date": None
+            "release_date": None,
+            "matched": False
         }
 
         try:
             mb_data = self.musicbrainz_client.get_best_release_metadata(artist, title)
             if mb_data:
+                metadata["matched"] = True
                 metadata["artist"] = mb_data.get("album_artist") or metadata["artist"]
                 metadata["title"] = mb_data.get("recording_title") or metadata["title"]
                 metadata["album"] = mb_data.get("album")
@@ -238,34 +177,209 @@ class InteractiveDownloader:
 
         return metadata
 
-    def _confirm_metadata(self, metadata: Dict[str, Any]) -> bool:
-        self._print("\nSuggested metadata:")
-        self._print_literal(f"Artist: {metadata.get('artist')}")
-        self._print_literal(f"Title: {metadata.get('title')}")
-        self._print_literal(f"Album: {metadata.get('album') or 'Unknown'}")
-        self._print_literal(f"Track #: {metadata.get('track_number') or 'Unknown'}")
-        self._print_literal(f"Release date: {metadata.get('release_date') or 'Unknown'}")
+    def run(self) -> None:
+        """Run the interactive downloader until the operator quits."""
+        self.io.open(self.dry_run)
+        try:
+            while True:
+                choice = self.io.pick(self._home())
+                if choice == 0:
+                    self._search_and_download()
+                elif choice == 1:
+                    self._download_from_url()
+                else:
+                    break
+        except (KeyboardInterrupt, EOFError):
+            # Ctrl-C at a menu, or the end of piped input: both mean "leave".
+            pass
+        finally:
+            self.io.close(self._farewell())
 
-        response = input("\nIs this correct? [y/N]: ").strip().lower()
-        if response == "exit":
-            sys.exit(0)
-        return response == "y"
+    def _home(self) -> HomeView:
+        library = self.downloader.library_path
+        warning = None
+        if not library.is_dir():
+            warning = f"The library folder {library} does not exist yet. The first download creates it."
+        return HomeView(self.db_integration.library_overview(), warning)
 
-    def _manual_metadata_entry(self, metadata: Dict[str, Any]) -> Dict[str, Any]:
-        self._print("\nEnter corrected metadata or type 'exit' to cancel.")
-        metadata["artist"] = self._prompt_field("Artist", metadata.get("artist"))
-        metadata["title"] = self._prompt_field("Title", metadata.get("title"))
-        metadata["album"] = self._prompt_field("Album", metadata.get("album"))
-        track_number = self._prompt_field("Track number", str(metadata.get("track_number") or ""))
-        if track_number is not None:
+    def _farewell(self) -> List[str]:
+        if not self.saved:
+            return []
+        return [f"Saved {count(len(self.saved), 'track')}:", *(f"  {path}" for path in self.saved)]
+
+    def _search_and_download(self) -> None:
+        """Interactive YouTube search and download."""
+        query = ""
+        while True:
+            answer = self.io.ask(
+                "search YouTube", "Artist and song together work best.", "Search for",
+                default=query, example="Nina Simone Feeling Good"
+            )
+            if not answer:
+                return
+            query = answer
+
             try:
-                metadata["track_number"] = int(track_number)
-            except ValueError:
-                metadata["track_number"] = None
-        return metadata
+                with self.io.wait("search YouTube", f"Searching for {query}"):
+                    results = self.downloader.get_search_results(query, limit=SEARCH_LIMIT)
+            except KeyboardInterrupt:
+                continue
 
-    def _download_with_metadata(self, url: str, metadata: Dict[str, Any]) -> None:
-        self._perform_download(
+            if not results:
+                if self._report_problem("Nothing found", "The search failed", "Search again") == MENU:
+                    return
+                continue
+
+            for result in results:
+                for name in ("title", "uploader", "duration"):
+                    result[name] = clean(result.get(name))
+            next_step = self._choose_result(query, results)
+            if next_step == MENU:
+                return
+            if next_step == AGAIN:
+                query = ""
+
+    def _choose_result(self, query: str, results: List[Dict[str, Any]]) -> str:
+        """Offer the results until one is dealt with, returning where to go next."""
+        selected = 0
+        while True:
+            owned = [
+                self.db_integration.in_library(*self._guess_artist_title(result))
+                for result in results
+            ]
+            choice = self.io.pick(ResultsView(query, results, owned), start=selected)
+            if choice is None:
+                return BACK
+            if not isinstance(choice, int):
+                return AGAIN
+            selected = choice
+            next_step = self._review_and_download(results[choice]["url"], results[choice])
+            if next_step != BACK:
+                return next_step
+
+    def _download_from_url(self) -> None:
+        """Download from user-provided URL."""
+        url = ""
+        while True:
+            answer = self.io.ask(
+                "paste a link", "Any site yt-dlp can read.", "Link", default=url,
+                example="https://www.youtube.com/watch?v=...", validate=_check_url
+            )
+            if not answer:
+                return
+            url = answer
+
+            try:
+                with self.io.wait("paste a link", "Reading the link"):
+                    info = self.downloader.get_video_info(url)
+            except KeyboardInterrupt:
+                continue
+
+            if not info:
+                if self._report_problem("Nothing found", "Could not read this link", "Try another link") == MENU:
+                    return
+                continue
+
+            for name in ("title", "uploader"):
+                info[name] = clean(info.get(name))
+            next_step = self._review_and_download(url, info)
+            if next_step == MENU:
+                return
+            if next_step == AGAIN:
+                url = ""
+
+    def _report_problem(self, empty: str, failed: str, retry: str) -> str:
+        """Tell an empty answer from a failed call, and ask what to do."""
+        error = self.downloader.last_error
+        message = MessageView(
+            title="no result",
+            tone="bad" if error else "plain",
+            headline=failed if error else empty,
+            details=self._explain_error() if error else ["Try fewer or other words."],
+            options=[retry, "Back to the menu"]
+        )
+        self.io.announce(message)
+        return AGAIN if self.io.pick(message) == 0 else MENU
+
+    def _explain_error(self) -> List[str]:
+        """The last yt-dlp error in a line or two."""
+        lines = [clean(line) for line in (self.downloader.last_error or "").splitlines()]
+        errors = [line for line in lines if line.startswith("ERROR:")] or [line for line in lines if line]
+        details = [errors[-1].removeprefix("ERROR:").strip()] if errors else []
+        if self.downloader.blocked:
+            details.append(
+                "YouTube refuses this address or the network is down. Wait a while, or add a cookies.txt."
+            )
+        return details
+
+    def _review_and_download(self, url: str, video: Dict[str, Any]) -> str:
+        """Check the tags with the operator, then download. Returns where to go next."""
+        artist, title = self._guess_artist_title(video)
+        try:
+            with self.io.wait("check the details", "Looking up the track on MusicBrainz"):
+                metadata = self._lookup_metadata(artist, title)
+        except KeyboardInterrupt:
+            return BACK
+
+        source = video.get("title") or url
+        if video.get("uploader"):
+            source += f", by {video['uploader']}"
+
+        selected = len(METADATA_FIELDS)
+        while True:
+            if not self._review(metadata, source, selected):
+                return BACK
+            message = self._download_with_metadata(url, metadata)
+            choice = self.io.pick(message)
+            option = message.options[choice] if isinstance(choice, int) else None
+            if option == "Try again":
+                continue
+            return AGAIN if option == "Get another track" else MENU
+
+    def _review(self, metadata: Dict[str, Any], source: str, selected: int) -> bool:
+        """
+        Let the operator correct the tags in place.
+
+        Returns:
+            True to download, False to go back
+        """
+        while True:
+            artist, title = metadata["artist"], metadata["title"]
+            view = ReviewView(
+                metadata=metadata,
+                target=self.downloader.target_path(artist, title, metadata.get("album")),
+                source=source,
+                owned=self.db_integration.in_library(artist, title)
+            )
+            choice = self.io.pick(view, start=selected)
+            if not isinstance(choice, int):
+                return False
+            if choice == view.download_index:
+                return True
+            selected = choice
+            self._edit_field(metadata, *METADATA_FIELDS[choice])
+
+    def _edit_field(self, metadata: Dict[str, Any], name: str, label: str) -> None:
+        """Ask for a new value of one tag and store it."""
+        current = str(metadata.get(name) or "")
+        value = self.io.ask(
+            "check the details", f"{metadata['artist']} - {metadata['title']}", label,
+            default=current, validate=VALIDATORS.get(name)
+        )
+        if value is None or value == current:
+            return
+        if name == "track_number":
+            metadata[name] = int(value) if value else None
+            return
+        if name == "release_date":
+            metadata["year"] = value[:4] or None
+        if name == "artist" and metadata.get("album_artist") == metadata["artist"]:
+            # They were one name, so a correction of one corrects the other.
+            metadata["album_artist"] = value
+        metadata[name] = value or None
+
+    def _download_with_metadata(self, url: str, metadata: Dict[str, Any]) -> MessageView:
+        return self._perform_download(
             url,
             metadata.get("artist") or "Unknown Artist",
             metadata.get("title") or "Unknown Title",
@@ -275,93 +389,6 @@ class InteractiveDownloader:
             release_date=metadata.get("release_date"),
             track_number=metadata.get("track_number")
         )
-
-    def run(self) -> None:
-        """Run the interactive downloader menu."""
-        if not HAS_RICH:
-            self._print("Warning: Install 'rich' for better CLI experience: pip install rich")
-
-        if self.dry_run:
-            # Printed once, before the menu: everything on this screen then
-            # looks like a simulation, and the operator can stop expecting files.
-            self._print(
-                "[bold yellow]DRY RUN[/bold yellow] — nothing will be downloaded, "
-                "tagged or recorded."
-                if HAS_RICH else
-                "DRY RUN — nothing will be downloaded, tagged or recorded."
-            )
-
-        try:
-            while True:
-                actions = [
-                    "Search YouTube",
-                    "Download from URL",
-                    "Exit"
-                ]
-                selected = self._select_with_hjkl(actions, title="Lyra Manual Downloader")
-                if selected is None or selected == 2:
-                    self._print("[yellow]Goodbye![/yellow]" if HAS_RICH else "Goodbye!")
-                    sys.exit(0)
-                if selected == 0:
-                    self._search_and_download()
-                elif selected == 1:
-                    self._download_from_url()
-        except KeyboardInterrupt:
-            self._print("\n[yellow]Interrupted. Exiting.[/yellow]" if HAS_RICH else "\nInterrupted. Exiting.")
-            sys.exit(0)
-
-    def _search_and_download(self) -> None:
-        """Interactive YouTube search and download."""
-        query = input("\nEnter search query: ").strip()
-        if not query:
-            return
-
-        self._print("[blue]Searching YouTube...[/blue]" if HAS_RICH else "Searching YouTube...")
-        results = self.downloader.get_search_results(query, limit=5)
-        
-        if not results:
-            self._print("[red]No results found[/red]" if HAS_RICH else "No results found")
-            input("Press Enter to continue...")
-            return
-
-        choices = [f"[{result['duration']}] {result['title']} (by {result['uploader']})" for result in results]
-        selected_index = self._select_with_hjkl(choices, title="Search Results")
-        if selected_index is None:
-            return
-
-        selected = results[selected_index]
-        artist, title = self._parse_artist_title_from_label(
-            selected["title"], selected.get("uploader")
-        )
-        if not artist or not title:
-            artist = selected.get("uploader") or "Unknown Artist"
-            title = selected.get("title") or "Unknown Title"
-
-        metadata = self._lookup_metadata(artist, title)
-        if not self._confirm_metadata(metadata):
-            metadata = self._manual_metadata_entry(metadata)
-
-        self._download_with_metadata(selected["url"], metadata)
-
-    def _download_from_url(self) -> None:
-        """Download from user-provided URL."""
-        url = input("\nEnter URL (YouTube, Spotify, etc.): ").strip()
-        if not url:
-            return
-
-        info = self.downloader.get_video_info(url)
-        artist, title = self._parse_artist_title_from_label(
-            info.get("title", ""), info.get("uploader", "")
-        )
-        if not artist or not title:
-            artist = info.get("uploader") or "Unknown Artist"
-            title = info.get("title") or "Unknown Title"
-
-        metadata = self._lookup_metadata(artist, title)
-        if not self._confirm_metadata(metadata):
-            metadata = self._manual_metadata_entry(metadata)
-
-        self._download_with_metadata(url, metadata)
 
     def _perform_download(
         self,
@@ -373,7 +400,7 @@ class InteractiveDownloader:
         year: Optional[str] = None,
         release_date: Optional[str] = None,
         track_number: Optional[int] = None
-    ) -> None:
+    ) -> MessageView:
         """
         Perform the actual download with metadata.
 
@@ -386,39 +413,59 @@ class InteractiveDownloader:
             year: Optional release year
             release_date: Optional release date
             track_number: Optional track number
+
+        Returns:
+            How it ended, with the options for what is next
         """
-        self._print("[green]Downloading...[/green]" if HAS_RICH else "Downloading...")
+        name = f"{artist} - {title}"
+        try:
+            with self.io.download("download", name) as on_progress:
+                success = self.downloader.download_manual(
+                    url,
+                    artist,
+                    title,
+                    album=album,
+                    album_artist=album_artist,
+                    year=year,
+                    release_date=release_date,
+                    track_number=track_number,
+                    dry_run=self.dry_run,
+                    on_progress=on_progress
+                )
+        except KeyboardInterrupt:
+            message = self._ended("plain", "Cancelled", [name], retry=True)
+        else:
+            message = self._conclude(success, artist, title, album)
+        self.io.announce(message)
+        return message
 
-        success = self.downloader.download_manual(
-            url,
-            artist,
-            title,
-            album=album,
-            album_artist=album_artist,
-            year=year,
-            release_date=release_date,
-            track_number=track_number,
-            dry_run=self.dry_run
-        )
+    def _conclude(self, success: bool, artist: str, title: str, album: Optional[str]) -> MessageView:
+        """Record a finished download and say how it ended."""
+        name = f"{artist} - {title}"
+        if not success:
+            return self._ended("bad", "Download failed", [name, *self._explain_error()], retry=True)
 
-        if success and self.dry_run:
+        if self.dry_run:
             # ``download_manual`` reports True for a simulated download, and
             # recording that would put a track in the library that is not on
             # disk. Say so plainly instead of claiming a download happened.
-            self._print(
-                "[bold yellow]DRY RUN[/bold yellow] — nothing was downloaded or recorded."
-                if HAS_RICH else "\nDRY RUN — nothing was downloaded or recorded."
-            )
-        elif success:
-            self.db_integration.record_manual_download(
-                artist, title, album=album, file_path=self.downloader.last_downloaded_path
-            )
-            self._print(
-                "[bold green]✓ Download successful![/bold green]" if HAS_RICH else "\n✓ Download successful!"
-            )
-        else:
-            self._print(
-                "[bold red]✗ Download failed[/bold red]" if HAS_RICH else "\n✗ Download failed"
-            )
+            return self._ended("plain", "DRY RUN: nothing was downloaded or recorded", [name])
 
-        input("\nPress Enter to continue...")
+        path = self.downloader.last_downloaded_path
+        recorded = self.db_integration.record_manual_download(artist, title, album=album, file_path=path)
+        if not path:
+            return self._ended("plain", "Already in the library, so nothing was downloaded", [name])
+
+        self.saved.append(path)
+        details = [name, path]
+        if not recorded:
+            details.append("The file is there, but the database could not record it.")
+        return self._ended("good", "Download successful", details)
+
+    @staticmethod
+    def _ended(tone: str, headline: str, details: List[str], retry: bool = False) -> MessageView:
+        options = ["Get another track", "Back to the menu"]
+        return MessageView(
+            title="download", tone=tone, headline=headline, details=details,
+            options=["Try again", *options] if retry else options
+        )

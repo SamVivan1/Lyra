@@ -83,6 +83,9 @@ src/lyra/
 └── cli/                     # Command-line interface
     ├── __init__.py
     ├── interactive.py       # InteractiveDownloader
+    ├── views.py             # The screens
+    ├── io.py                # Full-screen and plain terminals
+    ├── keys.py              # Keyboard input
     └── db_integration.py    # CLIDatabaseIntegration
 ```
 
@@ -238,10 +241,19 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 **Purpose**: Interactive and command-line interfaces
 
 **InteractiveDownloader** (`interactive.py`):
-- Menu-driven interface with Rich formatting
-- YouTube search
-- Direct URL download
-- Metadata entry and validation
+- The flow: search or link, review of the tags, download, next step
+- Prints nothing and reads no key itself; it talks to an `InteractiveIO`
+
+**Views** (`views.py`):
+- One class per screen, drawn with Rich, plus the same content as plain lines
+- Text from outside only enters a Rich `Text`, never markup
+
+**Terminals** (`io.py`):
+- `TuiIO`: full screens on the alternate screen, download progress, text input with `questionary`
+- `PlainIO`: numbered menus, for `--plain`, pipes and dumb terminals
+
+**Keyboard** (`keys.py`):
+- Reads one key at a time; the only module that uses `termios` or `msvcrt`
 
 **CLIDatabaseIntegration** (`db_integration.py`):
 - Records manual downloads to local_library

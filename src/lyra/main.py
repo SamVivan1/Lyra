@@ -125,7 +125,7 @@ def _open_initialised_database(db_path: str) -> Optional[DatabaseConnection]:
     return connection
 
 
-def run_interactive_mode(dry_run: bool = False) -> int:
+def run_interactive_mode(dry_run: bool = False, plain: bool = False) -> int:
     """
     Run the interactive manual-download CLI, returning the process exit code.
 
@@ -136,12 +136,14 @@ def run_interactive_mode(dry_run: bool = False) -> int:
 
     Args:
         dry_run: If True, nothing is downloaded, tagged or recorded.
+        plain: If True, use numbered menus instead of full screens.
 
     Returns:
         0 on a clean exit, 1 when the database cannot be opened.
     """
     from .cli import InteractiveDownloader
     from .cli.db_integration import CLIDatabaseIntegration
+    from .cli.io import create_io
 
     # Only what a manual download needs: this mode talks to neither
     # ListenBrainz nor Lidarr, so the batch credentials are not asked for.
@@ -155,6 +157,7 @@ def run_interactive_mode(dry_run: bool = False) -> int:
         db_integration=CLIDatabaseIntegration(
             db_connection=db_connection, dry_run=dry_run
         ),
+        io=create_io(plain=plain),
         dry_run=dry_run,
     )
     downloader.run()
@@ -247,6 +250,11 @@ Examples:
         help="Run interactive downloader CLI"
     )
     parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="With --interactive: numbered menus instead of full screens"
+    )
+    parser.add_argument(
         "--repair-db",
         action="store_true",
         help="Back up the database file and rebuild it empty, then exit"
@@ -286,7 +294,7 @@ Examples:
     # a manual download needs, and it needs no ListenBrainz or Lidarr account --
     # so the batch credentials must not stand between the operator and it.
     if args.interactive:
-        return run_interactive_mode(dry_run=args.dry_run)
+        return run_interactive_mode(dry_run=args.dry_run, plain=args.plain)
 
     try:
         # Validate configuration for the batch modes

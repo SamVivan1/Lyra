@@ -10,39 +10,40 @@ import pytest
 from rich.console import Console
 
 from lyra.api.musicbrainz import MusicBrainzClient
-from lyra.cli import interactive
+from lyra.cli import keys
 from lyra.cli.interactive import InteractiveDownloader
+from lyra.cli.views import ResultsView, ReviewView, clean, frame
 
 
 @pytest.fixture
-def screen():
-    return io.StringIO()
+def cli():
+    return InteractiveDownloader(downloader=MagicMock(), db_integration=MagicMock())
 
 
-@pytest.fixture
-def cli(screen, monkeypatch):
-    cli = InteractiveDownloader(
-        downloader=MagicMock(),
-        db_integration=MagicMock(),
-        console=Console(file=screen, width=200),
-    )
-    monkeypatch.setattr(cli, "_clear_screen", lambda: None)
-    return cli
+def _drawn(view):
+    """The view as a terminal of 120 columns shows it."""
+    console = Console(file=io.StringIO(), width=120, height=30)
+    console.print(frame(view.title, view.body(0, 120, 25), [], 120))
+    return console.file.getvalue()
 
 
-def test_a_title_that_looks_like_markup_is_listed_as_written(cli, screen, monkeypatch):
-    monkeypatch.setattr(cli, "_get_single_character", lambda: "\r")
+def test_a_title_that_looks_like_markup_is_listed_as_written():
+    result = {"title": "Song [/live] [red]mix", "uploader": "[/x]", "duration": "3:00"}
 
-    assert cli._select_with_hjkl(["Song [/live] [red]mix"], title="Search Results") == 0
-    assert "Song [/live] [red]mix" in screen.getvalue()
+    assert "Song [/live] [red]mix" in _drawn(ResultsView("q", [result], [False]))
 
 
-def test_metadata_that_looks_like_markup_is_shown_as_written(cli, screen, monkeypatch):
-    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+def test_metadata_that_looks_like_markup_is_shown_as_written():
+    metadata = {"artist": "A [/x]", "title": "B [red]", "album": "C [/y]"}
 
-    assert cli._confirm_metadata({"artist": "A [/x]", "title": "B [red]", "album": "C [/y]"})
-    for text in ("A [/x]", "B [red]", "C [/y]"):
-        assert text in screen.getvalue()
+    drawn = _drawn(ReviewView(metadata, target="/music/[/z].mp3", source="D [/w]"))
+
+    for text in ("A [/x]", "B [red]", "C [/y]", "/music/[/z].mp3", "D [/w]"):
+        assert text in drawn
+
+
+def test_a_title_cannot_send_commands_to_the_terminal():
+    assert clean("Song\x1b[2J\x07 \x9bone\n") == "Song[2J one"
 
 
 def test_unbalanced_parentheses_do_not_break_the_label_parser(cli):
@@ -68,14 +69,17 @@ def test_the_cli_can_be_imported_without_termios():
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="msvcrt exists on Windows only")
 @pytest.mark.parametrize(
-    "typed, expected", [("\xe0H", "k"), ("\xe0P", "j"), ("\x00P", "j"), ("\xe0S", ""), ("q", "q")]
+    "typed, expected",
+    [("\xe0H", "up"), ("\xe0P", "down"), ("\x00P", "down"), ("\xe0S", ""), ("q", "q"), ("\r", "enter")],
 )
-def test_windows_arrow_keys_navigate(cli, monkeypatch, typed, expected):
+def test_windows_arrow_keys_navigate(monkeypatch, typed, expected):
     """Windows sends an arrow key as a prefix and a letter that means something else."""
-    keys = iter(typed)
-    monkeypatch.setattr(interactive, "os", SimpleNamespace(name="nt"))
-    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(getwch=lambda: next(keys)))
+    pressed = iter(typed)
+    monkeypatch.setattr(
+        keys, "msvcrt", SimpleNamespace(kbhit=lambda: True, getwch=lambda: next(pressed))
+    )
 
-    assert cli._get_single_character() == expected
-    assert next(keys, None) is None
+    assert keys.read_key(timeout=0) == expected
+    assert next(pressed, None) is None

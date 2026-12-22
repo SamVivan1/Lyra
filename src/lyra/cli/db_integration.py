@@ -5,12 +5,24 @@ Handles database updates from CLI operations.
 """
 
 import logging
-from typing import Optional
+import sqlite3
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
 
 from ..database.connection import DatabaseConnection
 from ..database.state import StateManager
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class LibraryOverview:
+    """What the home screen says about the library."""
+
+    tracks: int = 0
+    waiting: int = 0
+    given_up: int = 0
+    recent: List[Tuple[str, str]] = field(default_factory=list)
 
 
 class CLIDatabaseIntegration:
@@ -87,3 +99,39 @@ class CLIDatabaseIntegration:
             logger.warning(f"Failed to record download: '{artist} - {title}'")
         
         return success
+
+    def library_overview(self, recent: int = 4) -> LibraryOverview:
+        """
+        Summarise the library and the download queue. Reads only.
+
+        Args:
+            recent: How many of the newest tracks to include
+
+        Returns:
+            The overview, empty when the database cannot be read: a summary
+            must not stand between the operator and a download.
+        """
+        try:
+            with self.state_manager.db.get_connection() as conn:
+                tracks = conn.execute("SELECT COUNT(*) FROM local_library").fetchone()[0]
+                queue = dict(
+                    tuple(row) for row in
+                    conn.execute("SELECT status, COUNT(*) FROM tracked_tracks GROUP BY status")
+                )
+                newest = conn.execute(
+                    "SELECT artist, title FROM local_library ORDER BY added_at DESC, id DESC LIMIT ?",
+                    (recent,)
+                ).fetchall()
+        except sqlite3.Error as e:
+            logger.warning(f"Could not read the library overview: {e}")
+            return LibraryOverview()
+        return LibraryOverview(
+            tracks=tracks,
+            waiting=sum(n for status, n in queue.items() if status not in ("COMPLETED", "DEAD")),
+            given_up=queue.get("DEAD", 0),
+            recent=[(row["artist"], row["title"]) for row in newest]
+        )
+
+    def in_library(self, artist: str, title: str) -> bool:
+        """Whether the library index already holds this track."""
+        return self.state_manager.track_exists(artist=artist, title=title)

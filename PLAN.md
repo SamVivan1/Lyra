@@ -4,7 +4,7 @@
 
 - [x] Iteration 1, data safety: WAL, versioned migrations, explicit `--repair-db`, `dry_run` as a store property, CI
 - [ ] Iteration 2, flow and state machine
-- [ ] Iteration 3, terminal UI
+- [x] Iteration 3, terminal UI: full screens with download progress, a plain mode for pipes and dumb terminals
 
 Deferred items from iteration 1: `docs/superpowers/iteration-1-follow-ups.md`.
 Design: `docs/superpowers/specs/2026-11-11-lyra-flow-tui-design.md`.
@@ -39,6 +39,10 @@ Ordered by impact. Every checked item was fixed on 2026-12-22, each with a test.
 - A repeated scan skips files whose path is already indexed. Tags edited in place need `--rescan`.
 - A scan removes the rows of deleted files, except under a root without any audio file: that is more likely an unmounted disk, and an emptied index would download the library again.
 - A `COMPLETED` track whose file is deleted stays `COMPLETED`. Nothing downloads it again, so deleting an unwanted track is final.
+- The TUI was done before iteration 2, because it does not depend on the state machine.
+- `questionary` reads text, `rich` draws everything else. Menus read keys through `cli/keys.py`, because a `questionary` list cannot show aligned columns.
+- While full screens are open, log lines go only to the log file.
+- Only a download with a progress callback runs through `Popen`; the batch path still uses `subprocess.run`.
 - The coverage gate covers the whole package at 80 %.
 
 ## Next step
