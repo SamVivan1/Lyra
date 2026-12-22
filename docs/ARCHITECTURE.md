@@ -181,7 +181,7 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 
 **ListenBrainzClient** (`listenbrainz.py`):
 - Fetches user recommendations with recording_mbid
-- Resolves MBIDs to artist/title via MusicBrainz
+- Resolves MBIDs to artist/title in batches, via ListenBrainz's own metadata
 - Methods:
   - `get_recommended_recording_mbids()`: Raw MBID list
   - `get_recommendations()`: Recordings with title and credited artists
@@ -270,7 +270,7 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
    ↓ (Returns: [(recording_mbid, title, artists)])
    ↓
 2. ApplicationOrchestrator.add_artists_from_recommendations()
-   ├─ Filter existing artists in Lidarr
+   ├─ Filter existing artists in Lidarr, by MBID and by name
    ├─ Filter already tracked artists
    ├─ Add new artist to Lidarr
    └─ StateManager.add_artist() → artists table

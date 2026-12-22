@@ -121,9 +121,9 @@ def test_the_artist_added_in_this_run_is_left_for_the_next_one(db, downloader, m
     app = ApplicationOrchestrator(db)
     app.fallback_orchestrator.downloader = downloader
     app.lidarr_client = _lidarr()
-    app.lidarr_client.get_existing_artists.return_value = ["Known"]
+    app.lidarr_client.get_existing_artists.return_value = {"mbid-known": "Known"}
     app.lidarr_client.add_artist.side_effect = lambda name, artist_mbid: {
-        "Added": True, "Unknown to Lidarr": False
+        "Added": "Added", "Unknown to Lidarr": None
     }.get(name) if name != "Busy" else (_ for _ in ()).throw(APIError("busy", 503))
     app.lb_client = MagicMock()
     app.lb_client.get_recommendations.return_value = [
@@ -271,7 +271,7 @@ def test_a_refused_artist_is_told_from_a_failing_lidarr(monkeypatch, status, out
 
     monkeypatch.setattr(client, "_post", post)
     if outcome is False:
-        assert client.add_artist("Muse") is False
+        assert client.add_artist("Muse") is None
     else:
         with pytest.raises(APIError):
             client.add_artist("Muse")

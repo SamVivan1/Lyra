@@ -40,7 +40,7 @@ Found by a second audit on the same day, about running unattended:
 - [x] 22. An exception for one track ends the fallback run, so every later track is never tried
 - [x] 23. The first YouTube search result is taken without comparing its length or title
 - [x] 24. An artist named `..` is written outside the library
-- [ ] 25. Only the first 10 recommendations are read
+- [x] 25. Only the first 10 recommendations are read
 - [x] 26. The health check only opens the database, so failing jobs look healthy
 
 ## Decisions
@@ -53,6 +53,7 @@ Found by a second audit on the same day, about running unattended:
 - A file that takes no tags is a failed download and is thrown away. Design §8.4 kept it to save a second download, but it is most likely broken.
 - When YouTube refuses the address or the network is down, the fallback run stops and counts no attempt, so an outage cannot use up the queue.
 - Three failures in a row with the same error count as an outage too: the run stops and those tracks wait an hour. Errors known to be about one video, such as "Video unavailable", are always counted.
+- A run reads `RECOMMENDATIONS_PER_RUN` recommendations and resolves them with ListenBrainz's batch metadata, not MusicBrainz, which was often busy. Those names are the credited ones, so an artist is matched to Lidarr by MBID and tracked under Lidarr's name.
 - The queue starts with tracks never tried, then those tried longest ago, so postponed tracks cannot hold back the rest.
 - A download is written to a `.lyra-partial-*` folder inside the artist or album folder and moved when it is complete. Scans skip these folders, and old ones are removed by the next download into the same folder.
 - When none of the indexed files of the download root exists, nothing is downloaded there. After emptying a library on purpose, run `--rescan`.
@@ -68,6 +69,6 @@ Found by a second audit on the same day, about running unattended:
 
 ## Next step
 
-Run it against a real Lidarr: the queue check follows Lidarr's published API schema and was tested with fakes only.
+Every audit finding is fixed. The queue check read a real Lidarr's queue on 2026-12-22; adding an artist to a real Lidarr is still untested.
 
-Then the open audit findings above. Still open from the design: a contact in the MusicBrainz `User-Agent`, and `--repair-db` refusing a healthy database.
+Still open from the design: a contact in the MusicBrainz `User-Agent`, and `--repair-db` refusing a healthy database.

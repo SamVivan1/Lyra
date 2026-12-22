@@ -8,10 +8,13 @@ import logging
 from typing import List, NamedTuple, Optional, Tuple
 
 from ..config import Config
-from .base import APIError, BaseAPIClient
+from .base import BaseAPIClient
 from .musicbrainz import MusicBrainzClient
 
 logger = logging.getLogger(__name__)
+
+# The MBIDs travel in the URL, which must not grow too long.
+METADATA_BATCH_SIZE = 50
 
 
 class CreditedArtist(NamedTuple):
@@ -34,7 +37,7 @@ class ListenBrainzClient(BaseAPIClient):
     ListenBrainz API client for fetching music recommendations.
     
     Fetches recommendation data with recording MBIDs and resolves
-    artist/track information via MusicBrainz.
+    artist/track information in batches.
     """
 
     def __init__(
@@ -110,31 +113,35 @@ class ListenBrainzClient(BaseAPIClient):
         """
         Fetch the recommended recordings with their title and credited artists.
 
-        The titles and artists come from MusicBrainz, through the client that
-        keeps its rate limit: it refuses requests that come faster, and a refused
-        lookup drops that recommendation from this run.
+        The titles and artists come from ListenBrainz too, which answers for many
+        recordings at once. MusicBrainz answers for one at a time and is often
+        busy, so asking it lost recommendations and took minutes.
 
         Returns:
             One entry per recording, whatever the number of artists on it
-        """
-        recommendations = []
-        for mbid in self.get_recommended_recording_mbids():
-            try:
-                recording = self.musicbrainz.get_recording(mbid)
-            except APIError as e:
-                logger.warning(f"Could not resolve recording {mbid}; skipping it in this run: {e}")
-                continue
-            if not recording:
-                continue
 
-            title = recording.get("title")
-            artists = tuple(
-                CreditedArtist(name, credit.get("artist", {}).get("id"))
-                for credit in recording.get("artist-credit", [])
-                if (name := credit.get("artist", {}).get("name") or credit.get("name"))
-            )
-            if title and artists:
-                recommendations.append(Recommendation(mbid, title, artists))
+        Raises:
+            APIError: When ListenBrainz cannot be asked
+        """
+        mbids = self.get_recommended_recording_mbids(Config.RECOMMENDATIONS_PER_RUN)
+        recommendations = []
+        for start in range(0, len(mbids), METADATA_BATCH_SIZE):
+            batch = mbids[start:start + METADATA_BATCH_SIZE]
+            found = self._get(
+                "/metadata/recording/", params={"recording_mbids": ",".join(batch), "inc": "artist"}
+            ) or {}
+            for mbid in batch:
+                metadata = found.get(mbid) or {}
+                title = (metadata.get("recording") or {}).get("name")
+                artists = tuple(
+                    CreditedArtist(artist["name"], artist.get("artist_mbid"))
+                    for artist in (metadata.get("artist") or {}).get("artists") or []
+                    if artist.get("name")
+                )
+                if title and artists:
+                    recommendations.append(Recommendation(mbid, title, artists))
+                else:
+                    logger.warning(f"ListenBrainz does not know recording {mbid}; skipping it")
 
         if not recommendations:
             logger.info("No recommendations found")

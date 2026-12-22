@@ -64,12 +64,12 @@ class LidarrClient(BaseAPIClient):
         super().__init__(self.url, headers=headers, rate_limit_delay=rate_limit_delay,
                          timeout=LIDARR_TIMEOUT_S)
 
-    def get_existing_artists(self) -> List[str]:
+    def get_existing_artists(self) -> Dict[str, str]:
         """
         Retrieve all artists currently in Lidarr.
         
         Returns:
-            List of artist names
+            Artist names by MusicBrainz artist ID
 
         Raises:
             APIError: When Lidarr cannot be asked; an empty list would mean
@@ -81,7 +81,10 @@ class LidarrClient(BaseAPIClient):
         if not isinstance(data, list):
             raise APIError("Unexpected response format from Lidarr on GET /api/v1/artist")
         
-        return [artist.get("artistName", "") for artist in data if artist.get("artistName")]
+        return {
+            artist["foreignArtistId"]: artist["artistName"]
+            for artist in data if artist.get("foreignArtistId") and artist.get("artistName")
+        }
 
     def get_queued_tracks(self, artists: Collection[str]) -> List[QueuedTrack]:
         """
@@ -133,7 +136,7 @@ class LidarrClient(BaseAPIClient):
                 return items
             page += 1
 
-    def add_artist(self, artist_name: str, artist_mbid: Optional[str] = None) -> bool:
+    def add_artist(self, artist_name: str, artist_mbid: Optional[str] = None) -> Optional[str]:
         """
         Add a new artist to Lidarr.
 
@@ -148,8 +151,9 @@ class LidarrClient(BaseAPIClient):
             artist_mbid: MusicBrainz artist ID (optional)
 
         Returns:
-            True if successfully added, False if Lidarr does not know the
-            artist or refuses it, which asking again will not change
+            The name Lidarr gives the artist when it was added, None if Lidarr
+            does not know the artist or refuses it, which asking again will not
+            change
 
         Raises:
             APIError: When Lidarr or its metadata server failed; a later try may work
@@ -160,7 +164,7 @@ class LidarrClient(BaseAPIClient):
 
         if not search_results or not isinstance(search_results, list):
             logger.warning(f"Artist '{artist_name}' not found in Lidarr search")
-            return False
+            return None
 
         wanted = artist_name.strip().casefold()
         best_match = next(
@@ -176,7 +180,7 @@ class LidarrClient(BaseAPIClient):
                 f"Lidarr search for '{artist_name}' returned no artist with that name "
                 f"(first result: '{search_results[0].get('artistName')}'); not adding any"
             )
-            return False
+            return None
 
         payload = best_match.copy()
         payload.update({
@@ -197,6 +201,6 @@ class LidarrClient(BaseAPIClient):
             if e.status != 400:
                 raise
             logger.error(str(e))
-            return False
+            return None
         logger.info(f"Successfully added artist '{best_match.get('artistName')}'")
-        return True
+        return str(best_match.get('artistName') or artist_name)

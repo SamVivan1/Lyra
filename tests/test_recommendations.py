@@ -1,13 +1,10 @@
 """From a ListenBrainz recommendation to Lidarr artists and tracked tracks."""
 
-import time
-
 import pytest
 
 from lyra.api.base import APIError
 from lyra.api.lidarr import LidarrClient
 from lyra.api.listenbrainz import CreditedArtist, ListenBrainzClient, Recommendation
-from lyra.api.musicbrainz import MusicBrainzClient
 from lyra.config import Config
 from lyra.database.connection import DatabaseConnection
 from lyra.orchestrator import ApplicationOrchestrator
@@ -16,81 +13,83 @@ DRAKE = CreditedArtist("Drake", "mbid-drake")
 SAVAGE = CreditedArtist("21 Savage", "mbid-savage")
 
 
-class _Response:
-    status_code = 200
-
-    def __init__(self, payload):
-        self._payload = payload
-
-    def raise_for_status(self):
-        pass
-
-    def json(self):
-        return self._payload
-
-
-def _musicbrainz_recording(mbid):
-    """The shape of ``/ws/2/recording/<mbid>?inc=artist-credits``."""
+def _metadata():
+    """The shape of one entry of ``/1/metadata/recording/?inc=artist``."""
     return {
-        "id": mbid,
-        "title": "Rich Flex",
-        "artist-credit": [
-            {"name": "Drake", "joinphrase": " & ", "artist": {"id": "mbid-drake", "name": "Drake"}},
-            {"name": "21 Savage", "joinphrase": "", "artist": {"id": "mbid-savage", "name": "21 Savage"}},
-        ],
+        "recording": {"name": "Rich Flex", "length": 239360},
+        "artist": {
+            "name": "Drake & 21 Savage",
+            "artists": [
+                {"name": "Drake", "artist_mbid": "mbid-drake", "join_phrase": " & "},
+                {"name": "21 Savage", "artist_mbid": "mbid-savage", "join_phrase": ""},
+            ],
+        },
     }
 
 
 # -------------------------------------------------------------- ListenBrainz
 
 
-def test_recommendations_keep_the_recording_whole(monkeypatch):
-    client = ListenBrainzClient("user", "token", rate_limit_delay=0)
-    client.musicbrainz = MusicBrainzClient(rate_limit_delay=0)
-    monkeypatch.setattr(client, "get_recommended_recording_mbids", lambda: ["rec-1"])
-    monkeypatch.setattr(
-        "lyra.api.base.requests.get", lambda *a, **k: _Response(_musicbrainz_recording("rec-1"))
-    )
+@pytest.fixture
+def listenbrainz(monkeypatch):
+    """A client whose server recommends ``offered`` and has no metadata for ``unknown``."""
+
+    def build(offered, unknown=()):
+        client = ListenBrainzClient("user", "token", rate_limit_delay=0)
+        asked = []
+
+        def get(endpoint, params):
+            asked.append((endpoint, params))
+            if endpoint.startswith("/cf/recommendation/"):
+                return {"payload": {"mbids": [{"recording_mbid": m} for m in offered[:params["count"]]]}}
+            return {m: _metadata() for m in params["recording_mbids"].split(",") if m not in unknown}
+
+        monkeypatch.setattr(client, "_get", get)
+        monkeypatch.setattr(
+            client.musicbrainz, "get_recording", lambda mbid: pytest.fail("MusicBrainz was asked")
+        )
+        return client, asked
+
+    return build
+
+
+def test_recommendations_keep_the_recording_whole(listenbrainz):
+    client, _ = listenbrainz(["rec-1"])
 
     assert client.get_recommendations() == [Recommendation("rec-1", "Rich Flex", (DRAKE, SAVAGE))]
 
 
-def test_an_unresolved_recording_is_skipped(monkeypatch):
-    client = ListenBrainzClient("user", "token", rate_limit_delay=0)
-    monkeypatch.setattr(client, "get_recommended_recording_mbids", lambda: ["gone", "rec-1"])
-    monkeypatch.setattr(
-        client.musicbrainz,
-        "get_recording",
-        lambda mbid: None if mbid == "gone" else _musicbrainz_recording(mbid),
-    )
+def test_an_unresolved_recording_is_skipped(listenbrainz):
+    client, _ = listenbrainz(["gone", "rec-1"], unknown={"gone"})
 
     assert [r.recording_mbid for r in client.get_recommendations()] == ["rec-1"]
 
 
-def test_musicbrainz_lookups_are_spaced_by_the_rate_limit(monkeypatch):
-    """MusicBrainz allows one request per second and refuses the rest."""
-    client = ListenBrainzClient("user", "token", rate_limit_delay=0)
-    client.musicbrainz.rate_limit_delay = 0.05
-    monkeypatch.setattr(client, "get_recommended_recording_mbids", lambda: ["a", "b", "c"])
-    sent = []
+def test_the_setting_says_how_many_recommendations_are_read(listenbrainz, monkeypatch):
+    """Only the first 10 were read, so a run that knew those found nothing new."""
+    monkeypatch.setattr(Config, "RECOMMENDATIONS_PER_RUN", 120)
+    offered = [f"rec-{n}" for n in range(200)]
+    client, asked = listenbrainz(offered)
 
-    def get(url, **kwargs):
-        sent.append(time.time())
-        return _Response(_musicbrainz_recording("x"))
+    assert [r.recording_mbid for r in client.get_recommendations()] == offered[:120]
+    batches = [params["recording_mbids"].split(",") for _, params in asked[1:]]
+    assert [len(batch) for batch in batches] == [50, 50, 20]
 
-    monkeypatch.setattr("requests.get", get)
-    client.get_recommendations()
 
-    assert len(sent) == 3
-    assert sent[-1] - sent[0] >= 0.09
+def test_without_recommendations_no_metadata_is_asked_for(listenbrainz):
+    client, asked = listenbrainz([])
+
+    assert client.get_recommendations() == []
+    assert len(asked) == 1
 
 
 # -------------------------------------------------------------- orchestrator
 
 
 class _Lidarr:
-    def __init__(self, existing=(), refuses=(), fails=()):
-        self.existing, self.refuses, self.fails, self.asked = list(existing), set(refuses), set(fails), []
+    def __init__(self, existing=None, refuses=(), fails=(), renames=None):
+        self.existing, self.refuses, self.fails = dict(existing or {}), set(refuses), set(fails)
+        self.renames, self.asked = renames or {}, []
 
     def get_existing_artists(self):
         return self.existing
@@ -99,7 +98,7 @@ class _Lidarr:
         self.asked.append((name, artist_mbid))
         if name in self.fails:
             raise APIError("Lidarr is busy", 503)
-        return name not in self.refuses
+        return None if name in self.refuses else self.renames.get(name, name)
 
 
 @pytest.fixture
@@ -161,12 +160,31 @@ def test_an_artist_lidarr_failed_on_is_not_remembered_as_added(orchestrate):
 
 
 def test_an_artist_already_in_lidarr_is_not_added_but_the_track_is_tracked(orchestrate):
-    lidarr = _Lidarr(existing=["DRAKE"])
+    lidarr = _Lidarr(existing={"another-mbid": "DRAKE"})
 
     added, tracked = orchestrate([Recommendation("rec-1", "Hotline Bling", (DRAKE,))], lidarr)
 
     assert (added, lidarr.asked) == (0, [])
     assert tracked == [("Drake", "Hotline Bling", "rec-1")]
+
+
+def test_an_artist_credited_under_another_name_is_recognised(orchestrate):
+    """The library and Lidarr's queue use Lidarr's name, not the one of the credit."""
+    lidarr = _Lidarr(existing={"mbid-yonezu": "米津玄師"})
+    recommendation = Recommendation("rec-1", "Lemon", (CreditedArtist("Kenshi Yonezu", "mbid-yonezu"),))
+
+    assert orchestrate([recommendation], lidarr) == (0, [("米津玄師", "Lemon", "rec-1")])
+    assert lidarr.asked == []
+
+
+def test_a_new_artist_is_tracked_under_the_name_lidarr_gives_it(orchestrate):
+    """Otherwise the next run tracks, and downloads, the same recording again."""
+    yonezu = CreditedArtist("Kenshi Yonezu", "mbid-yonezu")
+    recommendation = Recommendation("rec-1", "Lemon", (yonezu,))
+    tracked = [("米津玄師", "Lemon", "rec-1")]
+
+    assert orchestrate([recommendation], _Lidarr(renames={"Kenshi Yonezu": "米津玄師"})) == (1, tracked)
+    assert orchestrate([recommendation], _Lidarr(existing={"mbid-yonezu": "米津玄師"})) == (0, tracked)
 
 
 # -------------------------------------------------------------------- Lidarr
@@ -184,6 +202,6 @@ def test_lidarr_is_asked_for_the_artist_by_mbid(monkeypatch):
     monkeypatch.setattr(client, "_get", get)
     monkeypatch.setattr(client, "_post", lambda e, p: posted.append(p["foreignArtistId"]) or {"id": 1})
 
-    assert client.add_artist("Nirvana (US)", artist_mbid="mbid-seattle") is True
+    assert client.add_artist("Nirvana (US)", artist_mbid="mbid-seattle") == "Nirvana"
     assert terms == ["lidarr:mbid-seattle"]
     assert posted == ["mbid-seattle"]

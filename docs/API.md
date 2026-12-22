@@ -52,7 +52,7 @@ mbids = client.get_recommended_recording_mbids()
 #### get_recommendations() → List[Recommendation]
 
 Get the recommended recordings with their title and credited artists, resolved
-through MusicBrainz at its rate limit of one request per second.
+through ListenBrainz in batches of 50. `RECOMMENDATIONS_PER_RUN` says how many are read.
 
 **Returns**: One `Recommendation(recording_mbid, title, artists)` per recording. `artists` holds `CreditedArtist(name, mbid)` entries, the main artist first.
 
@@ -136,7 +136,7 @@ LIDARR_ROOT_PATH=/music
 
 ### Methods
 
-#### add_artist(artist_name: str, artist_mbid: Optional[str] = None) → bool
+#### add_artist(artist_name: str, artist_mbid: Optional[str] = None) → Optional[str]
 
 Add artist to Lidarr with quality settings. Only a result with the requested MBID or exactly the requested name is added.
 
@@ -144,24 +144,24 @@ Add artist to Lidarr with quality settings. Only a result with the requested MBI
 - `artist_name`: Artist name
 - `artist_mbid`: MusicBrainz artist ID; when given, Lidarr is asked for exactly that artist
 
-**Returns**: True if successfully added, False otherwise
+**Returns**: The name Lidarr gives the artist if it was added, None otherwise
 
 ```python
 from lyra.api import LidarrClient
 
 client = LidarrClient()
-success = client.add_artist('The Beatles')
+name = client.add_artist('The Beatles')
 ```
 
-#### get_existing_artists() → List[str]
+#### get_existing_artists() → Dict[str, str]
 
-Get list of artists already in Lidarr.
+Get the artists already in Lidarr.
 
-**Returns**: List of artist names
+**Returns**: Artist names by MusicBrainz artist ID
 
 ```python
 existing = client.get_existing_artists()
-# ['The Beatles', 'Pink Floyd', 'Led Zeppelin', ...]
+# {'uuid1': 'The Beatles', 'uuid2': 'Pink Floyd', ...}
 ```
 
 ### Rate Limiting
@@ -205,13 +205,13 @@ lidarr_client = LidarrClient()
 recommendations = lb_client.get_recommendations()
 
 # 2. Get existing artists in Lidarr
-existing = set(a.lower() for a in lidarr_client.get_existing_artists())
+existing = lidarr_client.get_existing_artists()
 
 # 3. Add new artists
 for recommendation in recommendations:
     for artist in recommendation.artists:
-        if artist.name.lower() not in existing:
-            existing.add(artist.name.lower())
+        if artist.mbid not in existing:
+            existing[artist.mbid] = artist.name
             if lidarr_client.add_artist(artist.name, artist_mbid=artist.mbid):
                 print(f"Added: {artist.name}")
 ```
