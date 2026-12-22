@@ -6,7 +6,7 @@ Manages tracked_tracks table for per-track fallback status and completion.
 
 import logging
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from .connection import DatabaseConnection
@@ -102,7 +102,9 @@ class TrackStateManager:
     def get_pending_tracked_tracks(self, hours: int = 24) -> List[Dict[str, Any]]:
         """
         Get tracked tracks that are new (queued) and older than specified hours.
-        
+
+        A track that failed before is left out until its backoff has elapsed.
+
         Args:
             hours: Number of hours to check against (default: 24)
             
@@ -117,8 +119,9 @@ class TrackStateManager:
                     SELECT id, recording_mbid, artist, title, source, added_at 
                     FROM tracked_tracks 
                     WHERE status = 'NEW'
+                      AND (next_retry_at IS NULL OR next_retry_at <= ?)
                     ORDER BY added_at ASC
-                ''')
+                ''', (self._now_iso(),))
                 rows = cursor.fetchall()
 
                 now = datetime.now(timezone.utc)
@@ -147,6 +150,57 @@ class TrackStateManager:
         except sqlite3.Error as e:
             logger.error(f"Failed to get pending tracked tracks: {e}")
             return []
+
+    def record_failed_attempt(self, track_id: int, error: str, max_attempts: int) -> None:
+        """
+        Count a failed download and schedule the next one, or give the track up.
+
+        The wait doubles from one hour up to a day. After ``max_attempts`` the
+        track becomes ``DEAD``, which no queue reads.
+
+        Args:
+            track_id: Primary key ID
+            error: What went wrong, for the operator
+            max_attempts: Number of failures after which the track is given up
+        """
+        if self.dry_run:
+            logger.info("[DRY RUN] Not recording a failed attempt")
+            return
+
+        now = datetime.now(timezone.utc)
+        try:
+            with self.db.get_connection() as conn:
+                row = conn.execute(
+                    "SELECT attempts, artist, title FROM tracked_tracks WHERE id = ?", (track_id,)
+                ).fetchone()
+                if row is None:
+                    return
+                attempts = row["attempts"] + 1
+                dead = attempts >= max_attempts
+                wait_hours = min(2 ** (attempts - 1), 24)
+                next_retry_at = None if dead else (now + timedelta(hours=wait_hours)).isoformat()
+                conn.execute('''
+                    UPDATE tracked_tracks
+                    SET status = ?, attempts = ?, last_attempt_at = ?, next_retry_at = ?,
+                        last_error = ?, updated_at = ?
+                    WHERE id = ?
+                ''', (
+                    'DEAD' if dead else 'NEW', attempts, now.isoformat(), next_retry_at,
+                    error[:500], now.isoformat(), track_id
+                ))
+                conn.commit()
+        except sqlite3.Error as e:
+            logger.error(f"Failed to record a failed attempt for track id={track_id}: {e}")
+            return
+
+        name = f"'{row['artist']} - {row['title']}'"
+        if dead:
+            logger.error(f"Giving up on {name} after {attempts} failed attempts: {error}")
+        else:
+            logger.warning(
+                f"Fallback download failed for {name} (attempt {attempts} of {max_attempts}). "
+                f"Next try in {wait_hours} h."
+            )
 
     def mark_tracked_track_completed(
         self,

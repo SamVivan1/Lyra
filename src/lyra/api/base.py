@@ -13,6 +13,11 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+# A GET answered with "busy" or "too many requests" is sent again.
+RETRY_STATUSES = (429, 503)
+MAX_GET_ATTEMPTS = 4
+MAX_RETRY_WAIT_S = 30
+
 
 class BaseAPIClient:
     """
@@ -59,8 +64,8 @@ class BaseAPIClient:
         params: Optional[Dict[str, Any]] = None
     ) -> Optional[Dict[str, Any]]:
         """
-        Make a GET request to the API.
-        
+        Make a GET request to the API, asking a busy server again.
+
         Args:
             endpoint: API endpoint (relative to base_url)
             params: Query parameters
@@ -68,15 +73,23 @@ class BaseAPIClient:
         Returns:
             Parsed JSON response or None on error
         """
-        self._rate_limit()
         try:
             url = f"{self.base_url}{endpoint}"
-            response = requests.get(
-                url,
-                headers=self.headers,
-                params=params,
-                timeout=self.timeout
-            )
+            for attempt in range(1, MAX_GET_ATTEMPTS + 1):
+                self._rate_limit()
+                response = requests.get(
+                    url,
+                    headers=self.headers,
+                    params=params,
+                    timeout=self.timeout
+                )
+                if response.status_code not in RETRY_STATUSES or attempt == MAX_GET_ATTEMPTS:
+                    break
+                # Retry-After may also be a date; then the wait grows by itself.
+                named_wait = response.headers.get("Retry-After", "")
+                wait = min(int(named_wait) if named_wait.isdigit() else attempt, MAX_RETRY_WAIT_S)
+                logger.info(f"HTTP {response.status_code} on GET {endpoint}; trying again in {wait} s")
+                time.sleep(wait)
             response.raise_for_status()
             return response.json()
         except requests.exceptions.HTTPError as e:

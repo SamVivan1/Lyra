@@ -119,10 +119,19 @@ class FallbackOrchestrator:
                     f"{'[DRY RUN] Would have completed' if dry_run else 'Fallback completed'}"
                     f" for '{artist} - {title}'"
                 )
+            elif self.downloader.blocked:
+                # Every other track would fail the same way, and counting that
+                # would use up the attempts of the whole queue during one outage.
+                logger.error(
+                    "YouTube is refusing or unreachable; stopping this fallback run. "
+                    f"No attempt was counted. Last error: {self.downloader.last_error}"
+                )
+                break
             else:
-                logger.warning(
-                    f"Fallback download failed for '{artist} - {title}'. "
-                    "Will retry later."
+                track_manager.record_failed_attempt(
+                    track_id,
+                    self.downloader.last_error or "unknown error",
+                    max_attempts=Config.FALLBACK_MAX_ATTEMPTS
                 )
 
         logger.info("Fallback check completed")

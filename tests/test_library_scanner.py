@@ -246,3 +246,141 @@ class TestScanDoesNotFollowSymlinks:
         assert added == 1, "the loop must not multiply the one real track"
         with db.get_connection() as conn:
             assert conn.execute("SELECT COUNT(*) FROM local_library").fetchone()[0] == 1
+
+
+class TestRepeatedScans:
+    """The loop scans before every run, so a scan must cost little and find new files."""
+
+    @pytest.fixture
+    def library(self, tmp_path):
+        album = tmp_path / "Music" / "Artist" / "Album"
+        album.mkdir(parents=True)
+        (album / "Old.mp3").write_bytes(b"\x00")
+        return tmp_path / "Music"
+
+    @pytest.fixture
+    def db(self, tmp_path):
+        from lyra.database.connection import DatabaseConnection
+
+        db = DatabaseConnection(tmp_path / "t.db")
+        db.initialize()
+        return db
+
+    def test_only_files_that_are_not_indexed_yet_are_read(self, library, db, monkeypatch):
+        library_scanner.LibraryScanner(str(library), db).scan_library()
+        (library / "Artist" / "Album" / "New.mp3").write_bytes(b"\x00")
+
+        scanner = library_scanner.LibraryScanner(str(library), db)
+        read = []
+        extract = scanner._extract_metadata
+        monkeypatch.setattr(
+            scanner, "_extract_metadata", lambda path: read.append(path) or extract(path)
+        )
+
+        assert scanner.scan_library() == 1
+        assert [path.endswith("New.mp3") for path in read] == [True]
+
+    def test_the_loop_indexes_before_every_run_and_forces_only_the_first(self, monkeypatch):
+        import lyra.main as main_module
+
+        calls = []
+
+        class Orchestrator:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def ensure_library_indexed(self, force_rescan=False):
+                calls.append(("scan", force_rescan))
+
+            def run_fallback(self, dry_run=False):
+                calls.append("fallback")
+
+        def sleep(seconds):
+            if calls.count("fallback") == 2:
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(main_module, "ApplicationOrchestrator", Orchestrator)
+        monkeypatch.setattr(main_module.Config, "validate", classmethod(lambda cls: None))
+        monkeypatch.setattr(main_module, "setup_logging", lambda level: None)
+        monkeypatch.setattr(main_module.time, "sleep", sleep)
+        monkeypatch.setattr("sys.argv", ["lyra", "--loop", "--fallback-only", "--rescan"])
+
+        with pytest.raises(KeyboardInterrupt):
+            main_module.main()
+
+        assert calls == [("scan", True), "fallback", ("scan", False), "fallback"]
+
+
+class TestDeletedFiles:
+    """A file that is gone must leave the index, or its track counts as present forever."""
+
+    @pytest.fixture
+    def roots(self, tmp_path, monkeypatch):
+        from lyra.config import Config
+
+        roots = [tmp_path / "MusicA", tmp_path / "MusicB"]
+        for root in roots:
+            (root / "Artist").mkdir(parents=True)
+        monkeypatch.setattr(Config, "LIBRARY_PATH", ",".join(map(str, roots)))
+        return roots
+
+    @pytest.fixture
+    def store(self, tmp_path):
+        from lyra.database.connection import DatabaseConnection
+        from lyra.database.state import StateManager
+
+        db = DatabaseConnection(tmp_path / "t.db")
+        db.initialize()
+        return StateManager(db)
+
+    def test_a_deleted_file_leaves_the_index(self, roots, store):
+        for name in ("Gone", "Kept"):
+            (roots[0] / "Artist" / f"{name}.mp3").write_bytes(b"\x00")
+        store.ensure_library_indexed()
+        (roots[0] / "Artist" / "Gone.mp3").unlink()
+
+        store.ensure_library_indexed()
+
+        assert not store.track_exists("Artist", "Gone")
+        assert store.track_exists("Artist", "Kept")
+
+    def test_an_empty_root_does_not_empty_the_index(self, roots, store):
+        """An unmounted disk leaves an empty directory; that is not a deletion."""
+        (roots[0] / "Artist" / "Song.mp3").write_bytes(b"\x00")
+        store.ensure_library_indexed()
+        (roots[0] / "Artist" / "Song.mp3").unlink()
+        (roots[0] / "Artist").rmdir()
+
+        store.ensure_library_indexed()
+
+        assert store.track_exists("Artist", "Song")
+
+    def test_a_file_moved_to_another_root_keeps_its_row(self, roots, store):
+        for name in ("Moved", "Kept"):
+            (roots[0] / "Artist" / f"{name}.mp3").write_bytes(b"\x00")
+        store.ensure_library_indexed()
+
+        def row():
+            with store.db.get_connection() as conn:
+                return tuple(conn.execute(
+                    "SELECT id, added_at FROM local_library WHERE title = 'Moved'"
+                ).fetchone())
+
+        before = row()
+        (roots[0] / "Artist" / "Moved.mp3").rename(roots[1] / "Artist" / "Moved.mp3")
+
+        store.ensure_library_indexed()
+
+        assert row() == before
+
+    def test_a_dry_run_removes_nothing(self, roots, store):
+        from lyra.database.state import StateManager
+
+        for name in ("Gone", "Kept"):
+            (roots[0] / "Artist" / f"{name}.mp3").write_bytes(b"\x00")
+        store.ensure_library_indexed()
+        (roots[0] / "Artist" / "Gone.mp3").unlink()
+
+        StateManager(store.db, dry_run=True).ensure_library_indexed()
+
+        assert store.track_exists("Artist", "Gone")

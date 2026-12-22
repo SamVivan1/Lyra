@@ -19,12 +19,10 @@ def test_extract_release_metadata_from_recording():
                 "artist-credit": [{"artist": {"name": "Test Artist"}}],
                 "media": [
                     {
-                        "track-list": [
-                            {
-                                "position": 1,
-                                "recording": {"id": "rec1"}
-                            }
-                        ]
+                        "position": 1,
+                        "track": [{"id": "trk1", "number": "A1", "title": "Test Song"}],
+                        "track-count": 12,
+                        "track-offset": 0
                     }
                 ]
             }
@@ -60,12 +58,10 @@ def test_get_best_release_metadata_selects_matching_recording(mock_search):
                     "artist-credit": [{"artist": {"name": "Test Artist"}}],
                     "media": [
                         {
-                            "track-list": [
-                                {
-                                    "position": 2,
-                                    "recording": {"id": "rec2"}
-                                }
-                            ]
+                            "position": 1,
+                            "track": [{"id": "trk2", "number": "A2", "title": "Test Song"}],
+                            "track-count": 12,
+                            "track-offset": 1
                         }
                     ]
                 }

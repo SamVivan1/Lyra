@@ -14,16 +14,16 @@ services:
     # Run unprivileged; keep the UID/GID aligned with the owner of ./data.
     user: "${LYRA_UID:-1000}:${LYRA_GID:-1000}"
     volumes:
-      # LIBRARY_PATH in .env points here; without this mount the container has no
-      # such directory and a download fails trying to create /home/samvivan.
-      - /home/samvivan/Music:/home/samvivan/Music
-      - /mnt/Storage2/data/media/Music:/mnt/Storage2/data/media/Music
-      - /mnt/Storage1/data/media/Music:/mnt/Storage1/data/media/Music
-      - /DATA/Downloads:/DATA/Downloads
+      # Every directory in LIBRARY_PATH needs a mount at the same path; without
+      # it the container has no such directory and a download fails creating it.
+      # Set these in .env to fit the host; the defaults are the original host's.
+      - ${MUSIC_DIR_1:-/home/samvivan/Music}:${MUSIC_DIR_1:-/home/samvivan/Music}
+      - ${MUSIC_DIR_2:-/mnt/Storage2/data/media/Music}:${MUSIC_DIR_2:-/mnt/Storage2/data/media/Music}
+      - ${MUSIC_DIR_3:-/mnt/Storage1/data/media/Music}:${MUSIC_DIR_3:-/mnt/Storage1/data/media/Music}
+      - ${DOWNLOAD_PATH:-/DATA/Downloads}:${DOWNLOAD_PATH:-/DATA/Downloads}
       # Mount the database directory so the SQLite state is persistent
       - ./data:/app/data
+    # These win over .env, so only what the container itself dictates belongs here.
     environment:
       - DB_PATH=/app/data/music_automation.db
       - TZ=Asia/Jakarta # Change to your timezone if needed
-      - MAX_ARTISTS_PER_RUN=10
-      - FALLBACK_HOURS=6

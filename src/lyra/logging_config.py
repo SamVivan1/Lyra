@@ -6,8 +6,14 @@ Provides structured logging setup with file and console handlers.
 
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional
+
+# The log file is replaced at this size and the last few are kept, so a
+# container that loops for months cannot fill its disk.
+MAX_LOG_BYTES = 5 * 1024 * 1024
+LOG_BACKUPS = 3
 
 
 def setup_logger(
@@ -50,7 +56,9 @@ def setup_logger(
         log_path = Path(log_file)
         log_path.parent.mkdir(parents=True, exist_ok=True)
         
-        file_handler = logging.FileHandler(log_file)
+        file_handler = RotatingFileHandler(
+            log_file, maxBytes=MAX_LOG_BYTES, backupCount=LOG_BACKUPS
+        )
         file_handler.setLevel(level)
         file_formatter = logging.Formatter(
             '%(asctime)s - %(name)s - %(levelname)s - %(message)s'

@@ -66,32 +66,37 @@ class LidarrClient(BaseAPIClient):
         
         return [artist.get("artistName", "") for artist in data if artist.get("artistName")]
 
-    def add_artist(self, artist_name: str) -> bool:
+    def add_artist(self, artist_name: str, artist_mbid: Optional[str] = None) -> bool:
         """
         Add a new artist to Lidarr.
 
-        Only a result with exactly the requested name (ignoring case) is added.
-        The lookup is fuzzy, and adding the wrong artist makes Lidarr search for
-        that artist's whole discography.
+        With an MBID, Lidarr is asked for exactly that artist, so two artists
+        with the same name are not confused. Either way only a result with the
+        requested MBID or name (ignoring case) is added: the lookup by name is
+        fuzzy, and adding the wrong artist makes Lidarr search for that artist's
+        whole discography.
 
         Args:
             artist_name: Name of artist to add
-            
+            artist_mbid: MusicBrainz artist ID (optional)
+
         Returns:
             True if successfully added, False otherwise
         """
         logger.info(f"Searching Lidarr for artist: {artist_name}")
-        search_results = self._get("/api/v1/artist/lookup", params={"term": artist_name})
-        
+        term = f"lidarr:{artist_mbid}" if artist_mbid else artist_name
+        search_results = self._get("/api/v1/artist/lookup", params={"term": term})
+
         if not search_results or not isinstance(search_results, list):
             logger.warning(f"Artist '{artist_name}' not found in Lidarr search")
             return False
-        
+
         wanted = artist_name.strip().casefold()
         best_match = next(
             (
                 result for result in search_results
-                if (result.get("artistName") or "").strip().casefold() == wanted
+                if (artist_mbid and result.get("foreignArtistId") == artist_mbid)
+                or (result.get("artistName") or "").strip().casefold() == wanted
             ),
             None
         )

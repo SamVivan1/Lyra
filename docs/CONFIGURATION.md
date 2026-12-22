@@ -19,8 +19,12 @@ The application loads `.env` from the current working directory when available.
 - `DB_PATH`: SQLite database path. Defaults to `music_automation.db`.
 - `MAX_ARTISTS_PER_RUN`: Maximum number of artists to add per session.
 - `FALLBACK_HOURS`: Hours to wait before fallback downloads are attempted.
-- `LOG_LEVEL`: Logging verbosity.
+- `FALLBACK_MAX_ATTEMPTS`: Failed downloads after which a track is given up. Defaults to `5`.
+  The wait between attempts doubles from 1 hour up to 24 hours.
+- `LOG_LEVEL`: Logging verbosity: `DEBUG`, `INFO`, `WARNING` or `ERROR`, in any case. Defaults to `INFO`.
 - `API_RATE_LIMIT_DELAY`: Time in seconds to wait between API requests.
+- `MUSIC_DIR_1`, `MUSIC_DIR_2`, `MUSIC_DIR_3`: Host directories that `docker-compose.yml` mounts,
+  each at the same path in the container. Read by Docker Compose only. They must differ.
 
 ## Example `.env`
 
@@ -36,6 +40,7 @@ LIBRARY_PATH=/mnt/Storage2/data/media/Music:/mnt/Storage1/data/media/Music
 DOWNLOAD_PATH=/DATA/Downloads
 MAX_ARTISTS_PER_RUN=5
 FALLBACK_HOURS=24
+FALLBACK_MAX_ATTEMPTS=5
 DB_PATH=music_automation.db
 LOG_LEVEL=INFO
 API_RATE_LIMIT_DELAY=2

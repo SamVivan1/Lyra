@@ -5,12 +5,28 @@ Provides methods to fetch recommendations and resolve metadata.
 """
 
 import logging
-from typing import Dict, List, Optional
+from typing import List, NamedTuple, Optional, Tuple
 
 from ..config import Config
 from .base import BaseAPIClient
+from .musicbrainz import MusicBrainzClient
 
 logger = logging.getLogger(__name__)
+
+
+class CreditedArtist(NamedTuple):
+    """An artist credited on a recording."""
+
+    name: str
+    mbid: Optional[str]
+
+
+class Recommendation(NamedTuple):
+    """A recommended recording. The first credited artist is the main one."""
+
+    recording_mbid: str
+    title: str
+    artists: Tuple[CreditedArtist, ...]
 
 
 class ListenBrainzClient(BaseAPIClient):
@@ -48,6 +64,7 @@ class ListenBrainzClient(BaseAPIClient):
             headers["Authorization"] = f"Token {self.token}"
         
         super().__init__(base_url, headers=headers, rate_limit_delay=rate_limit_delay)
+        self.musicbrainz = MusicBrainzClient()
 
     def get_recommended_recording_mbids(
         self,
@@ -93,83 +110,36 @@ class ListenBrainzClient(BaseAPIClient):
             logger.error(f"Error fetching recommendations: {e}")
             return []
 
-    def get_recording_metadata(
-        self,
-        recording_mbid: str
-    ) -> tuple[List[str], Optional[str]]:
+    def get_recommendations(self) -> List[Recommendation]:
         """
-        Resolve recording MBID to artist and track title via MusicBrainz.
-        
-        Args:
-            recording_mbid: MusicBrainz recording ID
-            
-        Returns:
-            Tuple of (artist_names_list, track_title)
-        """
-        url = f"https://musicbrainz.org/ws/2/recording/{recording_mbid}"
-        headers = {
-            "Accept": "application/json",
-            "User-Agent": "Lyra/1.0 (Music Automation)"
-        }
-        params = {"fmt": "json", "inc": "artist-credits"}
-        
-        try:
-            import requests
-            response = requests.get(url, headers=headers, params=params, timeout=10)
-            response.raise_for_status()
-            data = response.json()
-            
-            title = data.get("title")
-            artist_names = []
-            
-            for ac in data.get("artist-credit", []):
-                if isinstance(ac, dict):
-                    artist = ac.get("artist", {})
-                    name = artist.get("name") or ac.get("name")
-                    if name:
-                        artist_names.append(name)
-                elif isinstance(ac, str):
-                    artist_names.append(ac)
-            
-            return artist_names, title
-        except Exception as e:
-            logger.warning(f"Failed to resolve recording {recording_mbid}: {e}")
-            return [], None
+        Fetch the recommended recordings with their title and credited artists.
 
-    def get_recommended_artists_with_tracks(self) -> Dict[str, List[str]]:
-        """
-        Fetch recommended artists and their tracks from ListenBrainz.
-        
-        Returns:
-            Dictionary mapping artist name to list of track titles
-        """
-        recording_mbids = self.get_recommended_recording_mbids()
-        if not recording_mbids:
-            logger.info("No recommendations found")
-            return {}
+        The titles and artists come from MusicBrainz, through the client that
+        keeps its rate limit: it refuses requests that come faster, and a refused
+        lookup drops that recommendation from this run.
 
-        recommendations: Dict[str, set] = {}
-        
-        for mbid in recording_mbids:
-            artist_names, track_title = self.get_recording_metadata(mbid)
-            if not track_title:
+        Returns:
+            One entry per recording, whatever the number of artists on it
+        """
+        recommendations = []
+        for mbid in self.get_recommended_recording_mbids():
+            recording = self.musicbrainz.get_recording(mbid)
+            if not recording:
+                logger.warning(f"Could not resolve recording {mbid}; skipping it in this run")
                 continue
-            
-            for artist_name in artist_names:
-                if artist_name not in recommendations:
-                    recommendations[artist_name] = set()
-                recommendations[artist_name].add(track_title)
 
-        return {k: list(v) for k, v in recommendations.items()}
+            title = recording.get("title")
+            artists = tuple(
+                CreditedArtist(name, credit.get("artist", {}).get("id"))
+                for credit in recording.get("artist-credit", [])
+                if (name := credit.get("artist", {}).get("name") or credit.get("name"))
+            )
+            if title and artists:
+                recommendations.append(Recommendation(mbid, title, artists))
 
-    def get_recommended_artists(self) -> List[str]:
-        """
-        Get list of recommended artist names.
-        
-        Returns:
-            List of artist names
-        """
-        return list(self.get_recommended_artists_with_tracks().keys())
+        if not recommendations:
+            logger.info("No recommendations found")
+        return recommendations
 
     def get_top_tracks_for_artist(
         self,

@@ -24,6 +24,8 @@ from .orchestrator import ApplicationOrchestrator
 # see none of the messages below -- including the repair summary.
 logger = logging.getLogger("lyra.main")
 
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
 
 def setup_logging(log_level: str = "INFO") -> None:
     """Setup logging for the application."""
@@ -233,8 +235,9 @@ Examples:
     )
     parser.add_argument(
         "--log-level",
+        type=str.upper,
         default=Config.LOG_LEVEL,
-        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        choices=LOG_LEVELS,
         help=f"Logging level (default: {Config.LOG_LEVEL}, from LOG_LEVEL)"
     )
     parser.add_argument(
@@ -250,6 +253,9 @@ Examples:
     )
 
     args = parser.parse_args()
+    # argparse checks what the operator typed against ``choices``, but not the default.
+    if args.log_level not in LOG_LEVELS:
+        parser.error(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}, not '{args.log_level}'")
 
     # Setup logging
     setup_logging(args.log_level)
@@ -297,15 +303,18 @@ Examples:
     # it is handed over once here: every write path below then inherits it.
     orchestrator = ApplicationOrchestrator(db_connection, dry_run=args.dry_run)
 
-    # Ensure library is indexed
-    logger.info("Ensuring music library is indexed...")
-    if args.rescan:
-        logger.info("Forcing library rescan...")
-    orchestrator.ensure_library_indexed(force_rescan=args.rescan)
+    force_rescan = args.rescan
 
     # Define job function
     def run_job() -> None:
         """Run orchestration job."""
+        nonlocal force_rescan
+        # Indexed on every run, not once at startup: in loop mode the files
+        # Lidarr adds later must be known before the fallback decides.
+        logger.info("Forcing library rescan..." if force_rescan else "Indexing new library files...")
+        orchestrator.ensure_library_indexed(force_rescan=force_rescan)
+        force_rescan = False
+
         if args.fallback_only:
             orchestrator.run_fallback(dry_run=args.dry_run)
         elif args.add_only:
