@@ -112,6 +112,7 @@ class FallbackOrchestrator:
                     artist,
                     title,
                     recording_mbid=recording_mbid,
+                    file_path=self.downloader.last_downloaded_path,
                     added_at=state_writes._now_iso()
                 )
                 track_manager.mark_tracked_track_completed(track_id=track_id)

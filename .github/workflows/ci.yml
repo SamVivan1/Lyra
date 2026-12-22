@@ -37,7 +37,7 @@ jobs:
       # hermetically, and the autouse isolated_db fixture keeps every test's
       # database inside pytest's tmp_path.
       - name: Test
-        run: pytest --cov=lyra.database --cov-fail-under=70
+        run: pytest --cov=lyra --cov-fail-under=80
 
   lint:
     name: lint

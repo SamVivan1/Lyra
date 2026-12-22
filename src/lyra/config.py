@@ -115,8 +115,3 @@ class Config:
                 f"No configured library path exists ({cls.LIBRARY_PATH}); manual "
                 f"downloads will be written to {cls.DOWNLOAD_PATH} until one does"
             )
-
-    @classmethod
-    def get_env_file_path(cls) -> Path:
-        """Get path to .env file for development."""
-        return Path.cwd() / ".env"

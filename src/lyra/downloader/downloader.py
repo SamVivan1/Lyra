@@ -152,6 +152,7 @@ class Downloader:
             True if successfully downloaded or already exists
         """
         dry_run = dry_run or self.dry_run
+        self.last_downloaded_path = None
 
         if self._track_exists(artist, track):
             logger.info(f"Track '{artist} - {track}' already exists. Skipping.")
@@ -264,6 +265,9 @@ class Downloader:
             True if successful, False otherwise
         """
         dry_run = dry_run or self.dry_run
+        # Cleared before any early return: a skipped track must not be recorded
+        # with the file of the one before it.
+        self.last_downloaded_path = None
 
         if self._track_exists(artist, title):
             logger.info(f"Track '{artist} - {title}' already exists. Skipping.")
@@ -296,7 +300,6 @@ class Downloader:
         ]
         
         logger.info(f"Downloading '{artist} - {title}' into {output_folder}")
-        self.last_downloaded_path = None
         self.last_error = None
         existed_before = os.path.exists(expected_output_path)
 

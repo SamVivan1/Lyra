@@ -1,6 +1,6 @@
 Run the same checks as CI and report every failure with its output:
 
-1. `pytest --cov=lyra.database --cov-fail-under=70`
+1. `pytest --cov=lyra --cov-fail-under=80`
 2. `ruff check src tests`
 3. `mypy src`
 
