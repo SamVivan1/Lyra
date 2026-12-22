@@ -8,6 +8,8 @@ __pycache__/
 *.db-wal
 data/
 music_automation.log
+# A live YouTube session; the downloader reads it from the working directory.
+cookies.txt
 *.log
 # Coverage tooling (pytest-cov) writes these on every run.
 .coverage

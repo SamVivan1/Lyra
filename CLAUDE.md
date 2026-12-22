@@ -1,0 +1,46 @@
+# Lyra
+
+Self-hosted music automation for a homelab. It reads ListenBrainz recommendations, adds the artists to Lidarr, and downloads tracks that are still missing after `FALLBACK_HOURS` from YouTube with `yt-dlp`. An interactive mode handles manual downloads.
+
+Read `PLAN.md` for the current status and the next step.
+
+## Stack
+
+- Python >= 3.10, `src` layout, package `lyra`, console script `lyra`
+- `requests`, `yt-dlp` (run as a subprocess), `mutagen`, `rich`, `python-dotenv`
+- SQLite in WAL mode
+- Deployed on Linux with Docker Compose
+
+## Layout
+
+- `src/lyra/main.py`: argument parsing and mode dispatch
+- `src/lyra/config.py`: settings from the environment and `.env`
+- `src/lyra/api/`: ListenBrainz, MusicBrainz and Lidarr clients
+- `src/lyra/database/`: connection, migrations, repair, library index, tracked tracks
+- `src/lyra/downloader/`: `yt-dlp` wrapper, tagging, fallback run
+- `src/lyra/orchestrator/`: the batch workflow
+- `src/lyra/cli/`: interactive downloader
+
+Details: `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/CONFIGURATION.md`.
+
+## Core rules
+
+- `dry_run` belongs to the stores (`StateManager`, `TrackStateManager`, `Downloader`). A dry run writes no rows and no files, and posts nothing to Lidarr.
+- A locked database is not a corrupt one. Only `--repair-db` rebuilds a database file.
+- The natural key of `tracked_tracks` and `local_library` is artist + title, case-insensitive. The MBID is an attribute, not a key.
+- Schema changes go through a new version in `database/migrations.py`.
+- Tests are hermetic: no network, no credentials, databases only under `tmp_path`.
+
+## Build, test, lint
+
+```bash
+pip install -e ".[dev]"
+pytest --cov=lyra.database --cov-fail-under=70
+ruff check src tests
+mypy src
+docker build .
+```
+
+CI (`.github/workflows/ci.yml`) runs the same checks on Python 3.10 to 3.13.
+
+The suite targets Linux. On Windows `lyra.cli` cannot be imported because it needs `termios`, so `tests/test_cli_dry_run.py` and `tests/test_musicpro.py` fail at collection, and a few path, symlink and file-lock tests fail.

@@ -69,7 +69,11 @@ class LidarrClient(BaseAPIClient):
     def add_artist(self, artist_name: str) -> bool:
         """
         Add a new artist to Lidarr.
-        
+
+        Only a result with exactly the requested name (ignoring case) is added.
+        The lookup is fuzzy, and adding the wrong artist makes Lidarr search for
+        that artist's whole discography.
+
         Args:
             artist_name: Name of artist to add
             
@@ -83,8 +87,21 @@ class LidarrClient(BaseAPIClient):
             logger.warning(f"Artist '{artist_name}' not found in Lidarr search")
             return False
         
-        best_match = search_results[0]
-        
+        wanted = artist_name.strip().casefold()
+        best_match = next(
+            (
+                result for result in search_results
+                if (result.get("artistName") or "").strip().casefold() == wanted
+            ),
+            None
+        )
+        if best_match is None:
+            logger.warning(
+                f"Lidarr search for '{artist_name}' returned no artist with that name "
+                f"(first result: '{search_results[0].get('artistName')}'); not adding any"
+            )
+            return False
+
         payload = best_match.copy()
         payload.update({
             "qualityProfileId": Config.QUALITY_PROFILE_ID,

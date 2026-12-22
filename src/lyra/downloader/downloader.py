@@ -4,7 +4,6 @@ Core audio downloader using yt-dlp.
 Handles YouTube searches and downloads with metadata tagging.
 """
 
-import glob
 import json
 import logging
 import os
@@ -14,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..config import Config
+from ..database.library_scanner import AUDIO_EXTENSIONS
 from .metadata_handler import MetadataHandler
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,12 @@ class Downloader:
                 screen that offers the download
         """
         self.library_path = Path(library_path or self._resolve_library_root())
+        # Downloads go to one root, but Lidarr may have put a track in any of them.
+        self.search_paths = [self.library_path]
+        if not library_path:
+            self.search_paths += [
+                path for path in map(Path, Config.library_paths()) if path != self.library_path
+            ]
         self.metadata_handler = MetadataHandler()
         self.dry_run = dry_run
         self.last_downloaded_path: Optional[str] = None
@@ -55,25 +61,62 @@ class Downloader:
 
     def _track_exists(self, artist: str, track: str) -> bool:
         """
-        Check if track already exists in library (simple file search).
-        
+        Check if the track already exists as an audio file in any library root.
+
+        Names are compared whole, never as substrings: "One" must not be
+        satisfied by "Someone Else", because a match here completes the track
+        without a download. The artist has to be a parent folder or a leading
+        part of the file name, which covers ``Artist/Album/03 - Title.ext`` and
+        ``Artist - Title.ext`` alike.
+
         Args:
             artist: Artist name
             track: Track name
-            
+
         Returns:
-            True if file matching artist/track found
+            True if a file for exactly this artist and track was found
         """
-        safe_artist = artist.replace('*', '').replace('?', '')
-        safe_track = track.replace('*', '').replace('?', '')
+        wanted_artist = self._comparable(artist)
+        wanted_track = self._comparable(track)
 
-        pattern = os.path.join(self.library_path, safe_artist, "**", f"*{safe_track}*")
-        matches = glob.glob(pattern, recursive=True)
+        for root in self.search_paths:
+            # Links are not followed, for the reason given in LibraryScanner.
+            for folder, _subdirs, filenames in os.walk(root, followlinks=False):
+                folder_names = [self._comparable(p) for p in Path(folder).relative_to(root).parts]
+                for filename in filenames:
+                    stem, extension = os.path.splitext(filename)
+                    if extension.lower() not in AUDIO_EXTENSIONS:
+                        continue
+                    if wanted_track not in self._possible_titles(stem):
+                        continue
+                    leading_parts = [self._comparable(p) for p in stem.split(" - ")[:-1]]
+                    if wanted_artist in folder_names or wanted_artist in leading_parts:
+                        return True
+        return False
 
-        old_pattern = os.path.join(self.library_path, "**", f"*{safe_artist}*{safe_track}*")
-        matches.extend(glob.glob(old_pattern, recursive=True))
+    @staticmethod
+    def _comparable(name: str) -> str:
+        """
+        Reduce a name to its letters and digits, for comparing it with a file name.
 
-        return len(matches) > 0
+        Case and punctuation go, because every tool replaces the characters a
+        filesystem forbids in its own way ("AC/DC" is "AC_DC" or "AC+DC" on
+        disk). A name of punctuation only keeps a placeholder, never "".
+        """
+        return re.sub(r"[\W_]+", " ", name.casefold()).strip() or "_"
+
+    @classmethod
+    def _possible_titles(cls, stem: str) -> set[str]:
+        """
+        Every title a file name may stand for, in comparable form.
+
+        "Artist - Album - 03 - Title" yields each trailing part, and a two-digit
+        track number ("03 Title") is also read as a prefix rather than a word.
+        """
+        parts = stem.split(" - ")
+        titles = {" - ".join(parts[start:]) for start in range(len(parts))}
+        titles |= {re.sub(r"^(\d{1,2}-)?\d{2}[\s._-]+(?=.)", "", title) for title in titles}
+        return {cls._comparable(title) for title in titles}
 
     def download_track(self, artist: str, track: str, dry_run: bool = False) -> bool:
         """
@@ -129,13 +172,6 @@ class Downloader:
             Sanitized name
         """
         return re.sub(r'[<>:"/\\|?*\n\r]+', '_', (name or '').strip())
-
-    def _find_downloaded_file(self, output_folder: str, safe_title: str) -> Optional[str]:
-        """Find the downloaded mp3 file after yt-dlp finishes."""
-        candidates = glob.glob(os.path.join(output_folder, f"{safe_title}*.mp3"))
-        if candidates:
-            return os.path.abspath(candidates[0])
-        return None
 
     def _find_or_create_artist_folder(self, artist: str) -> str:
         """
@@ -222,8 +258,10 @@ class Downloader:
             output_folder = self._find_or_create_artist_folder(artist)
         
         safe_title = self._safe_name(title)
-        output_template = os.path.join(output_folder, f"{safe_title}.%(ext)s")
-        expected_output_path = os.path.join(output_folder, f"{safe_title}.mp3")
+        output_base = os.path.join(output_folder, safe_title)
+        # yt-dlp reads "%" as the start of a template field, so a literal one is doubled.
+        output_template = output_base.replace("%", "%%") + ".%(ext)s"
+        expected_output_path = os.path.abspath(f"{output_base}.mp3")
 
         command = self._get_yt_dlp_base_cmd() + [
             "--extract-audio",
@@ -236,7 +274,8 @@ class Downloader:
         ]
         
         logger.info(f"Downloading '{artist} - {title}' into {output_folder}")
-        
+        self.last_downloaded_path = None
+
         try:
             result = subprocess.run(
                 command,
@@ -245,7 +284,12 @@ class Downloader:
                 check=True
             )
             logger.debug(f"yt-dlp completed: {result.stdout}")
-            
+
+            # A search without results also exits 0, so only the file is proof.
+            if not os.path.exists(expected_output_path):
+                logger.error(f"yt-dlp produced no file for '{artist} - {title}'")
+                return False
+
             self.metadata_handler.apply_metadata(
                 expected_output_path,
                 artist,
@@ -257,13 +301,8 @@ class Downloader:
                 track_number=track_number
             )
 
-            actual_path = self._find_downloaded_file(output_folder, safe_title)
-            if actual_path:
-                self.last_downloaded_path = actual_path
-                logger.info(f"Successfully downloaded '{artist} - {title}' to {actual_path}")
-            else:
-                self.last_downloaded_path = None
-                logger.info(f"Successfully downloaded '{artist} - {title}'")
+            self.last_downloaded_path = expected_output_path
+            logger.info(f"Successfully downloaded '{artist} - {title}' to {expected_output_path}")
             return True
         except subprocess.CalledProcessError as e:
             logger.error(f"yt-dlp failed: {e.stderr}")

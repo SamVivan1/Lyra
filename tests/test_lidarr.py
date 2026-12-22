@@ -49,3 +49,32 @@ def test_api_key_header_is_empty_string_when_key_unset(monkeypatch):
     monkeypatch.setattr(Config, "LIDARR_API_KEY", None)
     client = LidarrClient(url="http://mock-lidarr:8686", api_key=None)
     assert client.headers["X-Api-Key"] == ""
+
+
+def _client_with_lookup(monkeypatch, *names):
+    """A client whose lookup returns ``names``, and the list of posted payloads."""
+    client = LidarrClient(url="http://mock-lidarr:8686", api_key="mock-api-key")
+    posted = []
+
+    def post(endpoint, payload):
+        posted.append(payload["artistName"])
+        return {"id": 1}
+
+    monkeypatch.setattr(client, "_get", lambda *a, **k: [{"artistName": name} for name in names])
+    monkeypatch.setattr(client, "_post", post)
+    return client, posted
+
+
+def test_add_artist_refuses_a_lookup_without_the_requested_name(monkeypatch):
+    """Lidarr's search is fuzzy; its first hit can be an unrelated artist."""
+    client, posted = _client_with_lookup(monkeypatch, "Totally Different")
+
+    assert client.add_artist("Obscure One") is False
+    assert posted == []
+
+
+def test_add_artist_picks_the_matching_name_over_the_first_result(monkeypatch):
+    client, posted = _client_with_lookup(monkeypatch, "Muse Tribute Band", "Muse")
+
+    assert client.add_artist("muse ") is True
+    assert posted == ["Muse"]

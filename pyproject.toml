@@ -12,7 +12,9 @@ license = { text = "MIT" }
 authors = [{ name = "Lyra Contributors" }]
 dependencies = [
     "requests>=2.31.0",
-    "yt-dlp>=2024.04.09,<2027.0",
+    # No upper bound: versions are dates, and YouTube breaks old releases. The
+    # extras bring the JavaScript runtime and scripts YouTube extraction needs.
+    "yt-dlp[default,deno]>=2026.1.29",
     "python-dotenv>=1.0.1",
     "rich>=13.0.0",
     "questionary>=2.0.0",
