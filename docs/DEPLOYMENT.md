@@ -7,7 +7,7 @@ Lyra is designed to run reliably in a containerized homelab environment.
 Build and run the container:
 
 ```bash
-docker-compose up -d --build
+docker compose up -d --build
 ```
 
 The service uses the `Dockerfile` in the repository and loads configuration from `.env`.
@@ -48,4 +48,4 @@ The file is rotated at 5 MB, and the last three are kept.
 
 - Use `restart: unless-stopped` for service resiliency.
 - Configure a host-level backup for the SQLite data directory.
-- Use `docker-compose logs -f lyra` for live troubleshooting.
+- Use `docker compose logs -f` for live troubleshooting.
