@@ -56,7 +56,8 @@ def test_fallback_keeps_a_track_queued_when_no_file_was_written(tmp_path, monkey
 
     FallbackOrchestrator(state, Downloader(library_path=str(tmp_path / "lib"))).run_fallback()
 
-    assert [row["title"] for row in tracks.get_pending_tracked_tracks(hours=-1)] == ["Nothing"]
+    with db.get_connection() as conn:
+        assert conn.execute("SELECT status FROM tracked_tracks").fetchone()[0] == "NEW"
     assert state.track_exists(artist="Ghost", title="Nothing") is False
 
 

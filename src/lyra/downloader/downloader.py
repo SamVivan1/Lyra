@@ -18,6 +18,21 @@ from .metadata_handler import MetadataHandler
 
 logger = logging.getLogger(__name__)
 
+# Seconds a yt-dlp run may take before it is killed. Without a limit one stuck
+# connection stops the whole service.
+DOWNLOAD_TIMEOUT_S = 900
+SEARCH_TIMEOUT_S = 120
+INFO_TIMEOUT_S = 60
+
+# yt-dlp errors that say nothing about the track: YouTube refuses this address,
+# or the network is down.
+BLOCKED_MARKERS = (
+    "not a bot",
+    "HTTP Error 429",
+    "Failed to resolve",
+    "Network is unreachable",
+)
+
 
 class Downloader:
     """
@@ -50,6 +65,12 @@ class Downloader:
         self.metadata_handler = MetadataHandler()
         self.dry_run = dry_run
         self.last_downloaded_path: Optional[str] = None
+        self.last_error: Optional[str] = None
+
+    @property
+    def blocked(self) -> bool:
+        """Whether the last failure would have hit any other track as well."""
+        return any(marker in (self.last_error or "") for marker in BLOCKED_MARKERS)
 
     def _resolve_library_root(self) -> str:
         """Resolve the actual library root from configuration."""
@@ -276,13 +297,16 @@ class Downloader:
         
         logger.info(f"Downloading '{artist} - {title}' into {output_folder}")
         self.last_downloaded_path = None
+        self.last_error = None
+        existed_before = os.path.exists(expected_output_path)
 
         try:
             result = subprocess.run(
                 command,
                 capture_output=True,
                 text=True,
-                check=True
+                check=True,
+                timeout=DOWNLOAD_TIMEOUT_S
             )
             logger.debug(f"yt-dlp completed: {result.stdout}")
 
@@ -292,7 +316,8 @@ class Downloader:
             candidates = [expected_output_path, *result.stdout.splitlines()]
             actual_path = next((path for path in candidates if os.path.isfile(path)), None)
             if actual_path is None:
-                logger.error(f"yt-dlp produced no file for '{artist} - {title}'")
+                self.last_error = result.stderr.strip() or "yt-dlp produced no file"
+                logger.error(f"No file for '{artist} - {title}': {self.last_error}")
                 return False
 
             self.metadata_handler.apply_metadata(
@@ -310,10 +335,19 @@ class Downloader:
             logger.info(f"Successfully downloaded '{artist} - {title}' to {actual_path}")
             return True
         except subprocess.CalledProcessError as e:
-            logger.error(f"yt-dlp failed: {e.stderr}")
+            self.last_error = (e.stderr or "").strip() or f"yt-dlp exited with code {e.returncode}"
+            logger.error(f"yt-dlp failed: {self.last_error}")
+            return False
+        except subprocess.TimeoutExpired:
+            self.last_error = f"yt-dlp timed out after {DOWNLOAD_TIMEOUT_S} s"
+            logger.error(f"{self.last_error} for '{artist} - {title}'")
+            # A half-converted mp3 would pass for the finished track next time.
+            if not existed_before:
+                Path(expected_output_path).unlink(missing_ok=True)
             return False
         except FileNotFoundError:
-            logger.error("yt-dlp not found. Please install: pip install yt-dlp")
+            self.last_error = "yt-dlp not found. Please install: pip install yt-dlp"
+            logger.error(self.last_error)
             return False
 
     def get_search_results(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
@@ -338,7 +372,8 @@ class Downloader:
                 command,
                 capture_output=True,
                 text=True,
-                check=False
+                check=False,
+                timeout=SEARCH_TIMEOUT_S
             )
             results = []
             
@@ -379,7 +414,8 @@ class Downloader:
                 command,
                 capture_output=True,
                 text=True,
-                check=False
+                check=False,
+                timeout=INFO_TIMEOUT_S
             )
             if not result.stdout:
                 return {}

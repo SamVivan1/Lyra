@@ -8,6 +8,7 @@ import logging
 from typing import Optional
 
 from ..api import LidarrClient, ListenBrainzClient
+from ..api.listenbrainz import CreditedArtist
 from ..config import Config
 from ..database.connection import DatabaseConnection
 from ..database.state import StateManager
@@ -76,7 +77,7 @@ class ApplicationOrchestrator:
         self.track_manager = TrackStateManager(self.db, dry_run=self.dry_run)
         self.fallback_orchestrator = FallbackOrchestrator(self.state_manager)
 
-    def _add_artist_to_lidarr(self, artist: str, dry_run: bool) -> bool:
+    def _add_artist_to_lidarr(self, artist: CreditedArtist, dry_run: bool) -> bool:
         """
         Add one artist to Lidarr, or report the add a dry run would make.
 
@@ -84,16 +85,16 @@ class ApplicationOrchestrator:
         outside this one, and no later step can undo it.
 
         Args:
-            artist: Artist name
+            artist: Artist to add
             dry_run: If True, log the intended add and stop
 
         Returns:
             True if the artist was added, or would have been
         """
         if dry_run:
-            logger.info(f"[DRY RUN] would add '{artist}' to Lidarr")
+            logger.info(f"[DRY RUN] would add '{artist.name}' to Lidarr")
             return True
-        return bool(self.lidarr_client.add_artist(artist))
+        return bool(self.lidarr_client.add_artist(artist.name, artist_mbid=artist.mbid))
 
     def add_artists_from_recommendations(
         self,
@@ -126,49 +127,53 @@ class ApplicationOrchestrator:
             logger.error(f"Configuration error: {e}")
             return 0
 
-        recommendations = self.lb_client.get_recommended_artists_with_tracks()
+        recommendations = self.lb_client.get_recommendations()
         if not recommendations:
             logger.info("No recommendations found from ListenBrainz")
             return 0
 
-        existing_artists = self.lidarr_client.get_existing_artists()
-        existing_artists_lower = [a.lower() for a in existing_artists]
-        tracked_artists = self.state_manager.get_tracked_artists()
-        tracked_artists_lower = [a.lower() for a in tracked_artists]
+        known_artists = {name.lower() for name in self.lidarr_client.get_existing_artists()}
+        known_artists |= {name.lower() for name in self.state_manager.get_tracked_artists()}
 
         added_count = 0
-        for artist, tracks in recommendations.items():
+        for recommendation in recommendations:
             if added_count >= limit:
                 logger.info(f"Reached limit of {limit} artists per run")
                 break
 
-            if artist.lower() == "various artists":
+            title = recommendation.title
+            main_artist = recommendation.artists[0].name
+            if main_artist.lower() == "various artists":
                 continue
 
-            if artist.lower() in existing_artists_lower:
-                logger.debug(f"Artist '{artist}' already in Lidarr")
-            elif artist.lower() in tracked_artists_lower:
-                logger.debug(f"Artist '{artist}' already tracked")
-            else:
-                logger.info(f"Adding new artist: {artist}")
+            for artist in recommendation.artists:
+                if artist.name.lower() in known_artists:
+                    logger.debug(f"Artist '{artist.name}' already in Lidarr or tracked")
+                    continue
+                if added_count >= limit:
+                    break
+
+                logger.info(f"Adding new artist: {artist.name}")
+                # Known from here on even if the add fails: once per run is enough.
+                known_artists.add(artist.name.lower())
                 if self._add_artist_to_lidarr(artist, dry_run):
-                    self.state_manager.add_artist(artist, recommended_tracks=tracks)
+                    self.state_manager.add_artist(
+                        artist.name,
+                        recommended_tracks=[r.title for r in recommendations if artist in r.artists]
+                    )
                     added_count += 1
 
-            # Track recommended tracks for fallback
-            for track in tracks:
-                if self.state_manager.track_exists(artist=artist, title=track):
-                    logger.debug(
-                        f"Track '{artist} - {track}' already exists locally"
-                    )
-                    continue
+            # One recording is one track, tracked under its main artist. Tracking
+            # it under every credited artist downloaded a collaboration twice.
+            if self.state_manager.track_exists(
+                artist=main_artist, title=title, recording_mbid=recommendation.recording_mbid
+            ):
+                logger.debug(f"Track '{main_artist} - {title}' already exists locally")
+                continue
 
-                self.track_manager.add_tracked_track(
-                    None,
-                    artist,
-                    track,
-                    source='listenbrainz'
-                )
+            self.track_manager.add_tracked_track(
+                recommendation.recording_mbid, main_artist, title, source='listenbrainz'
+            )
 
         logger.info(
             f"Finished: added {added_count} artists, "

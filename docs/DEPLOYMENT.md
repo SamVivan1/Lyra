@@ -27,25 +27,21 @@ Mount:
 - Your music library path into the container if using downloads that place files directly into the library.
 - A local `./data` directory to persist `music_automation.db`.
 
-Example `docker-compose.yml` volume mapping for multiple library roots:
-
-```yaml
-volumes:
-  - /mnt/Storage2/data/media/Music:/mnt/Storage2/data/media/Music
-  - /mnt/Storage1/data/media/Music:/mnt/Storage1/data/media/Music
-  - /DATA/Downloads:/DATA/Downloads
-  - ./data:/app/data
-```
-
-Set `LIBRARY_PATH` in `.env` to include both mounted paths, for example:
+`docker-compose.yml` mounts `MUSIC_DIR_1`, `MUSIC_DIR_2`, `MUSIC_DIR_3` and `DOWNLOAD_PATH`,
+each at the same path in the container. Set them in `.env`, and list the library roots in
+`LIBRARY_PATH`, for example:
 
 ```env
+MUSIC_DIR_1=/home/samvivan/Music
+MUSIC_DIR_2=/mnt/Storage2/data/media/Music
+MUSIC_DIR_3=/mnt/Storage1/data/media/Music
 LIBRARY_PATH=/mnt/Storage2/data/media/Music:/mnt/Storage1/data/media/Music
 ```
 
 ## Logging
 
 Logs are written to the container stdout and to `music_automation.log` inside the working directory.
+The file is rotated at 5 MB, and the last three are kept.
 
 ## Production Recommendations
 

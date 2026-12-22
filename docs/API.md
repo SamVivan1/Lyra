@@ -7,7 +7,7 @@ Abstract base class providing common functionality for all API clients.
 ### Features
 
 - **Rate Limiting**: Configurable delay between requests (default: 2 seconds)
-- **Error Handling**: Automatic retry logic with exponential backoff
+- **Error Handling**: A GET answered with 429 or 503 is retried up to 3 times, after the wait named in `Retry-After` (at most 30 seconds)
 - **Timeout Management**: Configurable request timeouts
 - **Logging**: Comprehensive request/response logging
 
@@ -49,19 +49,19 @@ mbids = client.get_recommended_recording_mbids()
 # ['uuid1', 'uuid2', 'uuid3', ...]
 ```
 
-#### get_recommended_artists_with_tracks() → Dict[str, List[str]]
+#### get_recommendations() → List[Recommendation]
 
-Get recommendations grouped by artist with tracks.
+Get the recommended recordings with their title and credited artists, resolved
+through MusicBrainz at its rate limit of one request per second.
 
-**Returns**: Dictionary mapping artist name to list of track titles
+**Returns**: One `Recommendation(recording_mbid, title, artists)` per recording. `artists` holds `CreditedArtist(name, mbid)` entries, the main artist first.
 
 ```python
-recommendations = client.get_recommended_artists_with_tracks()
-# {
-#     'The Beatles': ['Hey Jude', 'Let It Be'],
-#     'Pink Floyd': ['Wish You Were Here', 'Comfortably Numb'],
+recommendations = client.get_recommendations()
+# [
+#     Recommendation('uuid1', 'Hey Jude', (CreditedArtist('The Beatles', 'uuid2'),)),
 #     ...
-# }
+# ]
 ```
 
 #### get_top_tracks_for_artist(artist: str) → List[str]
@@ -150,12 +150,13 @@ LIDARR_ROOT_PATH=/music
 
 ### Methods
 
-#### add_artist(artist: str) → bool
+#### add_artist(artist_name: str, artist_mbid: Optional[str] = None) → bool
 
-Add artist to Lidarr with quality settings.
+Add artist to Lidarr with quality settings. Only a result with the requested MBID or exactly the requested name is added.
 
 **Parameters**:
-- `artist`: Artist name
+- `artist_name`: Artist name
+- `artist_mbid`: MusicBrainz artist ID; when given, Lidarr is asked for exactly that artist
 
 **Returns**: True if successfully added, False otherwise
 
@@ -202,7 +203,7 @@ from lyra.api import ListenBrainzClient
 client = ListenBrainzClient()
 
 try:
-    recommendations = client.get_recommended_artists_with_tracks()
+    recommendations = client.get_recommendations()
     if not recommendations:
         print("No recommendations available")
 except Exception as e:
@@ -222,28 +223,23 @@ Config.API_TIMEOUT = 60  # seconds
 ## Usage Example: Complete Integration
 
 ```python
-from lyra.api import ListenBrainzClient, LidarrClient, MusicBrainzClient
+from lyra.api import ListenBrainzClient, LidarrClient
 
 # Initialize clients
 lb_client = ListenBrainzClient()
 lidarr_client = LidarrClient()
-mb_client = MusicBrainzClient()
 
 # 1. Get recommendations
-recommendations = lb_client.get_recommended_artists_with_tracks()
+recommendations = lb_client.get_recommendations()
 
 # 2. Get existing artists in Lidarr
 existing = set(a.lower() for a in lidarr_client.get_existing_artists())
 
 # 3. Add new artists
-for artist, tracks in recommendations.items():
-    if artist.lower() not in existing:
-        if lidarr_client.add_artist(artist):
-            print(f"Added: {artist}")
-            
-            # 4. Resolve tracks to metadata
-            for track in tracks:
-                metadata = mb_client.search_recording(track, artist)
-                if metadata:
-                    print(f"  - {track} (MBID: {metadata['recording_mbid']})")
+for recommendation in recommendations:
+    for artist in recommendation.artists:
+        if artist.name.lower() not in existing:
+            existing.add(artist.name.lower())
+            if lidarr_client.add_artist(artist.name, artist_mbid=artist.mbid):
+                print(f"Added: {artist.name}")
 ```

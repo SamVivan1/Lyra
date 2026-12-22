@@ -183,6 +183,16 @@ LIMIT ?
 results = db.execute(query, (now, 10)).fetchall()
 ```
 
+### Queue given-up tracks again
+
+A track becomes `DEAD` after `FALLBACK_MAX_ATTEMPTS` failed downloads; `last_error` says why.
+
+```sql
+UPDATE tracked_tracks
+SET status = 'NEW', attempts = 0, next_retry_at = NULL
+WHERE status = 'DEAD';
+```
+
 ### Check if track exists locally
 
 ```python

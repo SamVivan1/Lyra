@@ -180,7 +180,7 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 - Resolves MBIDs to artist/title via MusicBrainz
 - Methods:
   - `get_recommended_recording_mbids()`: Raw MBID list
-  - `get_recommended_artists_with_tracks()`: Artist → [tracks] dict
+  - `get_recommendations()`: Recordings with title and credited artists
   - `get_top_tracks_for_artist()`: Artist's top tracks
 
 **MusicBrainzClient** (`musicbrainz.py`):
@@ -254,8 +254,8 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 ### Workflow 1: Artist Addition from Recommendations
 
 ```
-1. ListenBrainzClient.get_recommended_artists_with_tracks()
-   ↓ (Returns: {artist: [tracks]})
+1. ListenBrainzClient.get_recommendations()
+   ↓ (Returns: [(recording_mbid, title, artists)])
    ↓
 2. ApplicationOrchestrator.add_artists_from_recommendations()
    ├─ Filter existing artists in Lidarr
@@ -274,6 +274,7 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
    ↓
 2. TrackStateManager.get_pending_tracked_tracks()
    └─ SELECT * FROM tracked_tracks WHERE status='NEW' AND added_at < NOW-24h
+      AND the retry backoff has elapsed
    ↓
 3. For each pending track:
    ├─ StateManager.track_exists() → check local_library
@@ -281,7 +282,10 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
    │  ├─ Downloader.download_track() → YouTube yt-dlp
    │  ├─ MetadataHandler.apply_metadata() → ID3 tags
    │  ├─ StateManager.add_local_track() → local_library
-   │  └─ TrackStateManager.mark_tracked_track_completed() → status=COMPLETED
+   │  ├─ TrackStateManager.mark_tracked_track_completed() → status=COMPLETED
+   │  ├─ On failure: TrackStateManager.record_failed_attempt()
+   │  │  └─ retry after 1, 2, 4, ... 24 h; DEAD after FALLBACK_MAX_ATTEMPTS
+   │  └─ If YouTube refuses or is unreachable: stop the run, count nothing
    └─ If found locally:
       └─ TrackStateManager.mark_tracked_track_completed() → status=COMPLETED
 ```
@@ -292,10 +296,15 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 1. StateManager.ensure_library_indexed(force_rescan=False)
    ↓
 2. LibraryScanner.scan_library()
+   │  (runs before every job, so loop mode sees files Lidarr adds later)
    ├─ Walk LIBRARY_PATH
+   ├─ Skip files whose path is already indexed (--rescan reads all again)
    ├─ Find audio files (mp3, flac, m4a, aac, ogg, opus, wav)
    ├─ Extract ID3 metadata or infer from filename
    └─ StateManager.add_local_track() → local_library
+   ↓
+   After all roots: remove rows whose file was deleted
+   (not under a root without any audio file, which may be an unmounted disk)
    ↓
 3. Indexes created for fast lookups
    └─ CREATE INDEX on (artist, title, recording_mbid)

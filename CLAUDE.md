@@ -43,4 +43,4 @@ docker build .
 
 CI (`.github/workflows/ci.yml`) runs the same checks on Python 3.10 to 3.13.
 
-The suite targets Linux. On Windows `lyra.cli` cannot be imported because it needs `termios`, so `tests/test_cli_dry_run.py` and `tests/test_musicpro.py` fail at collection, and a few path, symlink and file-lock tests fail.
+The suite targets Linux. On Windows every test is collected, but a few path, symlink and file-lock tests fail.

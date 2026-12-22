@@ -11,6 +11,7 @@ music_automation.log
 # A live YouTube session; the downloader reads it from the working directory.
 cookies.txt
 *.log
+*.log.*
 # Coverage tooling (pytest-cov) writes these on every run.
 .coverage
 .coverage.*

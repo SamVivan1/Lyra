@@ -5,6 +5,7 @@ Provides recording search and metadata extraction capabilities.
 """
 
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 from .base import BaseAPIClient
@@ -36,6 +37,20 @@ class MusicBrainzClient(BaseAPIClient):
             "User-Agent": "Lyra/1.0 (Music Automation)"
         }
         super().__init__(base_url, headers=headers, rate_limit_delay=rate_limit_delay)
+
+    def get_recording(self, recording_mbid: str) -> Optional[Dict[str, Any]]:
+        """
+        Look up one recording by its MBID.
+
+        Args:
+            recording_mbid: MusicBrainz recording ID
+
+        Returns:
+            Recording object with its artist credits, or None on error
+        """
+        return self._get(
+            f"/recording/{recording_mbid}", params={"fmt": "json", "inc": "artist-credits"}
+        )
 
     def search_recording(
         self,
@@ -134,12 +149,7 @@ class MusicBrainzClient(BaseAPIClient):
     @staticmethod
     def _strip_parenthetical(text: str) -> str:
         """Remove parenthetical content from text."""
-        result = text
-        while '(' in result and ')' in result:
-            start = result.index('(')
-            end = result.index(')', start)
-            result = (result[:start] + result[end + 1:]).strip()
-        return result
+        return re.sub(r"\([^)]*\)", "", text).strip()
 
     @staticmethod
     def _escape_query(text: Optional[str]) -> str:
@@ -233,11 +243,11 @@ class MusicBrainzClient(BaseAPIClient):
             release.get("artist-credit") or recording.get("artist-credit", [])
         )
 
+        # A search result lists only the matching track of each medium. Its place
+        # is the medium's offset, because "number" is what the sleeve says ("A1").
         for medium in release.get("media", []):
-            for track in medium.get("track-list", []):
-                recording_ref = track.get("recording", {})
-                if recording_ref.get("id") == recording.get("id"):
-                    metadata["track_position"] = track.get("position")
-                    return metadata
+            if medium.get("track") and medium.get("track-offset") is not None:
+                metadata["track_position"] = medium["track-offset"] + 1
+                break
 
         return metadata

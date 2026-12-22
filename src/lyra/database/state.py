@@ -6,9 +6,11 @@ Refactored StateManager that coordinates local library and artist tracking.
 
 import json
 import logging
+import os
 import sqlite3
 from datetime import datetime, timezone
-from typing import List, Optional
+from pathlib import Path
+from typing import List, Optional, Set
 
 from .connection import DatabaseConnection
 
@@ -177,6 +179,23 @@ class StateManager:
             logger.error(f"Failed to check track existence: {e}")
             return False
 
+    def indexed_file_paths(self) -> Set[str]:
+        """
+        Get the paths of every file the local library knows.
+
+        Returns:
+            Set of file paths, empty when the database cannot be read
+        """
+        try:
+            with self.db.get_connection() as conn:
+                rows = conn.execute(
+                    "SELECT file_path FROM local_library WHERE file_path IS NOT NULL"
+                )
+                return {row[0] for row in rows}
+        except sqlite3.Error as e:
+            logger.error(f"Failed to read indexed file paths: {e}")
+            return set()
+
     def local_library_populated(self) -> bool:
         """
         Check if local library has been indexed.
@@ -293,6 +312,60 @@ class StateManager:
             # A no-op in a dry run: the clear goes through this store.
             self.clear_local_library()
 
+        readable_roots: List[str] = []
+        empty_roots: List[str] = []
         for library_path in Config.library_paths():
             scanner = LibraryScanner(library_path, self.db, dry_run=self.dry_run)
             scanner.scan_library(force=False)
+            (readable_roots if scanner.found_audio else empty_roots).append(library_path)
+
+        # Only after every root was scanned: a file moved to another root has
+        # its new path by now, so its row is refreshed instead of removed.
+        self._remove_missing_files(readable_roots, empty_roots)
+
+    def _remove_missing_files(self, readable_roots: List[str], empty_roots: List[str]) -> None:
+        """
+        Remove the rows whose file was deleted from the library.
+
+        A root without a single audio file is more likely an unmounted disk than
+        a library someone emptied, so nothing under it is removed.
+
+        Args:
+            readable_roots: Library roots in which the scan found audio files
+            empty_roots: Library roots in which it found none
+        """
+        if self.dry_run:
+            return
+
+        def is_under(path: str, roots: List[str]) -> bool:
+            return any(Path(path).is_relative_to(root) for root in roots)
+
+        missing = [
+            path for path in self.indexed_file_paths()
+            if is_under(path, readable_roots)
+            and not is_under(path, empty_roots)
+            and self._is_deleted(path)
+        ]
+        if not missing:
+            return
+
+        try:
+            with self.db.get_connection() as conn:
+                conn.executemany(
+                    "DELETE FROM local_library WHERE file_path = ?", [(path,) for path in missing]
+                )
+                conn.commit()
+                logger.info(f"Removed {len(missing)} deleted files from the library index")
+        except sqlite3.Error as e:
+            logger.error(f"Failed to remove deleted files from the library index: {e}")
+
+    @staticmethod
+    def _is_deleted(path: str) -> bool:
+        """Whether the file is gone, as opposed to unreadable at the moment."""
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:
+            return False
+        return False

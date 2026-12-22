@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from lyra.api.listenbrainz import CreditedArtist, Recommendation
 from lyra.config import Config
 from lyra.database.connection import DatabaseConnection
 from lyra.database.library_scanner import LibraryScanner
@@ -214,9 +215,10 @@ def test_orchestrator_dry_run_skips_lidarr_and_writes_nothing(db, monkeypatch):
     monkeypatch.setattr(Config, "validate", classmethod(lambda cls: None))
     orch = ApplicationOrchestrator(db, dry_run=True)
     orch.lb_client = MagicMock()
-    orch.lb_client.get_recommended_artists_with_tracks.return_value = {
-        "Artist A": ["Song 1", "Song 2"]
-    }
+    orch.lb_client.get_recommendations.return_value = [
+        Recommendation("rec-1", "Song 1", (CreditedArtist("Artist A", "mbid-a"),)),
+        Recommendation("rec-2", "Song 2", (CreditedArtist("Artist A", "mbid-a"),)),
+    ]
     orch.lidarr_client = MagicMock()
     orch.lidarr_client.get_existing_artists.return_value = []
 
@@ -234,9 +236,9 @@ def test_orchestrator_store_is_dry_without_the_call_flag(db, monkeypatch):
     monkeypatch.setattr(Config, "validate", classmethod(lambda cls: None))
     orch = ApplicationOrchestrator(db, dry_run=True)
     orch.lb_client = MagicMock()
-    orch.lb_client.get_recommended_artists_with_tracks.return_value = {
-        "Artist A": ["Song 1"]
-    }
+    orch.lb_client.get_recommendations.return_value = [
+        Recommendation("rec-1", "Song 1", (CreditedArtist("Artist A", "mbid-a"),))
+    ]
     orch.lidarr_client = MagicMock()
     orch.lidarr_client.get_existing_artists.return_value = []
 
@@ -346,15 +348,15 @@ def test_orchestrator_wet_run_still_writes_and_adds(db, monkeypatch):
     monkeypatch.setattr(Config, "validate", classmethod(lambda cls: None))
     orch = ApplicationOrchestrator(db)
     orch.lb_client = MagicMock()
-    orch.lb_client.get_recommended_artists_with_tracks.return_value = {
-        "Artist A": ["Song 1"]
-    }
+    orch.lb_client.get_recommendations.return_value = [
+        Recommendation("rec-1", "Song 1", (CreditedArtist("Artist A", "mbid-a"),))
+    ]
     orch.lidarr_client = MagicMock()
     orch.lidarr_client.get_existing_artists.return_value = []
     orch.lidarr_client.add_artist.return_value = True
 
     assert orch.add_artists_from_recommendations(limit=5) == 1
 
-    orch.lidarr_client.add_artist.assert_called_once_with("Artist A")
+    orch.lidarr_client.add_artist.assert_called_once_with("Artist A", artist_mbid="mbid-a")
     assert _count(db, "artists") == 1
     assert _count(db, "tracked_tracks") == 1

@@ -6,9 +6,8 @@ Provides interactive menu for manual track downloads and metadata entry.
 
 import logging
 import os
+import re
 import sys
-import termios
-import tty
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -82,6 +81,13 @@ class InteractiveDownloader:
         else:
             print(message)
 
+    def _print_literal(self, message: str) -> None:
+        """Print text from outside, such as a video title, without reading it as markup."""
+        if self.console and HAS_RICH:
+            self.console.print(message, markup=False, emoji=False)
+        else:
+            print(message)
+
     def _clear_screen(self) -> None:
         """Clear console screen."""
         os.system('cls' if os.name == 'nt' else 'clear')
@@ -119,11 +125,7 @@ class InteractiveDownloader:
         if not text:
             return text
         
-        cleaned = text.strip()
-        while '(' in cleaned and ')' in cleaned:
-            start = cleaned.index('(')
-            end = cleaned.index(')', start)
-            cleaned = (cleaned[:start] + cleaned[end + 1:]).strip()
+        cleaned = re.sub(r"\([^)]*\)", "", text)
         
         for suffix in [
             'official lyric video',
@@ -141,7 +143,16 @@ class InteractiveDownloader:
         if os.name == "nt":
             import msvcrt
             # msvcrt is Windows-only; on other platforms its stubs omit getwch.
-            return msvcrt.getwch()  # type: ignore[attr-defined]
+            ch = msvcrt.getwch()  # type: ignore[attr-defined]
+            if ch in {"\x00", "\xe0"}:
+                # An arrow key arrives as this prefix and one more character.
+                arrow = msvcrt.getwch()  # type: ignore[attr-defined]
+                return {"H": "k", "P": "j", "M": "l", "K": "h"}.get(arrow, "")
+            return ch
+
+        # Unix-only modules: importing them at the top kept Windows out entirely.
+        import termios
+        import tty
 
         fd = sys.stdin.fileno()
         old_settings = termios.tcgetattr(fd)
@@ -173,7 +184,7 @@ class InteractiveDownloader:
             self._print(f"\n{title}\n")
             for index, item in enumerate(items):
                 prefix = ">" if index == selected else " "
-                self._print(f" {prefix} {item}")
+                self._print_literal(f" {prefix} {item}")
 
             hint = (
                 "\nUse [bold]hjkl[/bold] or arrow keys to navigate, Enter to select, q to cancel."
@@ -229,11 +240,11 @@ class InteractiveDownloader:
 
     def _confirm_metadata(self, metadata: Dict[str, Any]) -> bool:
         self._print("\nSuggested metadata:")
-        self._print(f"Artist: {metadata.get('artist')}")
-        self._print(f"Title: {metadata.get('title')}")
-        self._print(f"Album: {metadata.get('album') or 'Unknown'}")
-        self._print(f"Track #: {metadata.get('track_number') or 'Unknown'}")
-        self._print(f"Release date: {metadata.get('release_date') or 'Unknown'}")
+        self._print_literal(f"Artist: {metadata.get('artist')}")
+        self._print_literal(f"Title: {metadata.get('title')}")
+        self._print_literal(f"Album: {metadata.get('album') or 'Unknown'}")
+        self._print_literal(f"Track #: {metadata.get('track_number') or 'Unknown'}")
+        self._print_literal(f"Release date: {metadata.get('release_date') or 'Unknown'}")
 
         response = input("\nIs this correct? [y/N]: ").strip().lower()
         if response == "exit":

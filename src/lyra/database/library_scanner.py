@@ -116,13 +116,19 @@ class LibraryScanner:
         self.library_path = Path(library_path)
         self.db = db_connection or DatabaseConnection()
         self.dry_run = dry_run
+        # Whether the last scan met any audio file, indexed before or not.
+        self.found_audio = False
         # The scanner writes through this store, so it must be told the flag.
         self.state_manager = StateManager(self.db, dry_run=dry_run)
 
     def scan_library(self, force: bool = False) -> int:
         """
         Scan music library and index into local_library.
-        
+
+        A file whose path is already indexed is not read again, which makes a
+        repeated scan cheap enough to run before every job. Tags edited in place
+        are therefore only picked up by a forced rescan.
+
         Args:
             force: If True, force a full rescan by clearing cache first
             
@@ -137,12 +143,14 @@ class LibraryScanner:
             # A no-op in a dry run: the clear goes through the store above.
             self.state_manager.clear_local_library()
 
+        self.found_audio = False
         logger.info(f"Scanning music library at {self.library_path}")
         if not self.library_path.exists():
             logger.warning(f"Library path does not exist: {self.library_path}")
             return 0
 
         added = 0
+        indexed_paths = self.state_manager.indexed_file_paths()
 
         # os.walk with followlinks=False, not glob('**/*', recursive=True): glob
         # follows symlinks. A library can contain one that points back at its own
@@ -156,7 +164,10 @@ class LibraryScanner:
                 if os.path.splitext(filename)[1].lower() not in AUDIO_EXTENSIONS:
                     continue
 
+                self.found_audio = True
                 file_path = os.path.join(root_dir, filename)
+                if file_path in indexed_paths:
+                    continue
                 metadata = self._extract_metadata(file_path)
                 if not metadata['artist'] or not metadata['title']:
                     logger.debug(f"Skipping file without essential metadata: {file_path}")
@@ -171,7 +182,7 @@ class LibraryScanner:
                 ):
                     added += 1
 
-        logger.info(f"Library scan completed: {added} tracks indexed")
+        logger.info(f"Library scan completed: {added} new tracks indexed")
         return added
 
     def _extract_metadata(self, file_path: str) -> Dict[str, Optional[str]]:

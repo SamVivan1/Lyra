@@ -69,6 +69,7 @@ class Config:
     # Application Configuration
     MAX_ARTISTS_PER_RUN: int = int(os.getenv("MAX_ARTISTS_PER_RUN", "5"))
     FALLBACK_HOURS: int = int(os.getenv("FALLBACK_HOURS", "24"))
+    FALLBACK_MAX_ATTEMPTS: int = int(os.getenv("FALLBACK_MAX_ATTEMPTS", "5"))
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     
     # API Rate Limiting
