@@ -42,6 +42,8 @@ def _fits(artist, title, video, length_s=None):
         ("Billy Joel", "Piano Man", "Billy Joel - Piano Man", "x"),
         ("ATEEZ", "BAD (Japanese Version)", "BAD (Japanese Ver.)", "ATEEZ"),
         ("Muse", "Uprising", "Muse - Uprising (Album Version)", "x"),
+        ("YOASOBI", "Idol", "アイドル (Idol)", "YOASOBI"),
+        ("X", "ライブ", "X - ライブ", "x"),
         ("Black Sabbath", "Black Sabbath", "Black Sabbath - Black Sabbath", "x"),
         ("Black Sabbath", "Black Sabbath", "Black Sabbath (Official Audio)", "Black Sabbath"),
         ("XXXTENTACION", "???", "XXXTENTACION - ??? (Audio)", "x"),
@@ -71,6 +73,8 @@ def test_the_wanted_recording_is_recognised(artist, title, video, channel):
         ("KATSEYE", "Gnarly", "“Gnarly\" MV (Choreography Ver.) | KATSEYE", "KATSEYE"),
         ("ILLIT", "Magnetic", "ILLIT - Magnetic (Dance Practice)", "ILLIT"),
         ("ATEEZ", "BAD", "BAD (Japanese Ver.)", "ATEEZ"),
+        ("ILLIT", "빌려온 고양이", "아일릿(ILLIT) - 빌려온 고양이 좌우음성", "x"),
+        ("YOASOBI", "アイドル", "YOASOBI - アイドル 歌ってみた", "x"),
         ("Taylor Swift", "Style", "Taylor Swift - Style (Taylor's Version)", "Taylor Swift"),
     ],
 )
@@ -88,11 +92,18 @@ def test_the_length_has_to_fit(seconds, length_s, fits):
 
 
 def test_a_title_without_unexplained_words_is_preferred():
-    strange = _video("ILLIT - Magnetic (좌우음성)", "ILLIT", seconds=160)
+    strange = _video("ILLIT - Magnetic (자석)", "ILLIT", seconds=160)
     plain = _video("ILLIT - Magnetic (Official Audio)", "Somebody", seconds=170)
 
     assert choose_result([strange, plain], "ILLIT", "Magnetic", 160) is plain
     assert choose_result([strange], "ILLIT", "Magnetic", 160) is strange
+
+
+def test_a_translation_that_only_mentions_the_title_comes_last():
+    spanish = _video("Letal (Takedown)", "HUNTR/X - Topic", seconds=183)
+    wanted = _video("“Takedown” KPop Demon Hunters (Soundtrack from the Netflix Film) | HUNTR/X", "x", seconds=190)
+
+    assert choose_result([spanish, wanted], "HUNTR/X", "Takedown", 182) is wanted
 
 
 def test_the_closest_length_wins_and_then_the_artists_own_channel():
