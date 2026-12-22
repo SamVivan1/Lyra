@@ -38,6 +38,13 @@ _OTHER_VERSION = re.compile(
     r"|teaser|trailer|preview|snippet|reaction|tutorial|lesson|full album)\b"
 )
 
+# The same in Korean and Japanese, which put no spaces around such words:
+# left-right audio, live, cover, karaoke, backing track, one hour.
+_OTHER_VERSION_CJK = (
+    "좌우음성", "라이브", "커버", "노래방", "반주", "1시간",
+    "ライブ", "カバー", "歌ってみた", "弾いてみた", "カラオケ", "1時間",
+)
+
 # What an artist's own channel may add to the name.
 _CHANNEL_SUFFIXES = ("", "vevo", "topic", "official", "music", "tv", "channel")
 
@@ -107,9 +114,25 @@ def _names_title(video_title: str, title: str, artist: str, by_artist: bool) -> 
     )
 
 
-def _is_plain(folded_title: str, wanted_words: str) -> bool:
-    """Whether the video title says nothing but the wanted names and noise."""
-    return not set(folded_title.split()) - set(wanted_words.split()) - _NOISE
+def _strangeness(video_title: str, title: str, artist: str, wanted_words: str, by_artist: bool) -> int:
+    """
+    How much of the video title the wanted names and noise do not explain.
+
+    Returns:
+        0 for nothing, 1 for extra words, and 2 when another name stands where
+        the title belongs, as in "Letal (Takedown)", the Spanish "Takedown"
+    """
+    explained = set(wanted_words.split()) | _NOISE
+    if not set(_fold(video_title).split()) - explained:
+        return 0
+    outside = re.sub(r"\([^)]*\)|\[[^\]]*\]", " | ", video_title)
+    if (
+        not re.search(r"[(\[]", title)
+        and set(_fold(outside).split()) - explained
+        and not _names_title(outside, title, artist, by_artist)
+    ):
+        return 2
+    return 1
 
 
 def choose_result(
@@ -131,7 +154,7 @@ def choose_result(
     """
     wanted_artist = _fold_artist(artist)
     wanted_words = f"{_fold(artist)} {_fold(title)}"
-    fitting: List[tuple[bool, int, bool, int]] = []
+    fitting: List[tuple[int, int, bool, int]] = []
 
     for position, result in enumerate(results):
         video_title, channel = str(result["title"]), str(result["uploader"])
@@ -144,6 +167,8 @@ def choose_result(
 
         folded = _fold(video_title)
         if any(not _has_words(wanted_words, word) for word in _OTHER_VERSION.findall(folded)):
+            continue
+        if any(_fold(word) in folded and _fold(word) not in wanted_words for word in _OTHER_VERSION_CJK):
             continue
         by_artist = _is_artist_channel(channel, wanted_artist)
         named_somewhere = f"{video_title} {channel}".casefold() if not _fold(artist) else ""
@@ -158,6 +183,7 @@ def choose_result(
             continue
         # No list knows every word for another version, so extra words count
         # against a video. Steps of 5 seconds: a smaller difference says nothing.
-        fitting.append((not _is_plain(folded, wanted_words), int(difference // 5), not by_artist, position))
+        strangeness = _strangeness(video_title, title, wanted_artist, wanted_words, by_artist)
+        fitting.append((strangeness, int(difference // 5), not by_artist, position))
 
     return results[min(fitting)[3]] if fitting else None
