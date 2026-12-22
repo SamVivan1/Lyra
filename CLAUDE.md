@@ -19,7 +19,7 @@ Read `PLAN.md` for the current status and the next step.
 - `src/lyra/database/`: connection, migrations, repair, library index, tracked tracks
 - `src/lyra/downloader/`: `yt-dlp` wrapper, tagging, fallback run
 - `src/lyra/orchestrator/`: the batch workflow
-- `src/lyra/cli/`: interactive downloader
+- `src/lyra/cli/`: interactive downloader. `interactive.py` is the flow, `views.py` the screens, `io.py` the full-screen and plain terminals, `keys.py` the keyboard
 
 Details: `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/CONFIGURATION.md`.
 

@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 AUDIO_EXTENSIONS = ('.mp3', '.flac', '.m4a', '.aac', '.ogg', '.opus', '.wav')
 
+# Folders a download is written to until it is complete. Whatever is in one is
+# unfinished, or was left behind by a process that got killed.
+STAGING_PREFIX = '.lyra-partial-'
+
 # Tag keys that may carry the MusicBrainz recording MBID, most specific first.
 # None of these is exposed through mutagen's EasyID3 view, so the file has to
 # be opened with the non-easy API to read them.
@@ -159,7 +163,8 @@ class LibraryScanner:
         # "tracks" here) while materialising a 13k-entry list in memory. Walking
         # without following links indexes every real file exactly once and never
         # reads anything outside the configured library.
-        for root_dir, _subdirs, filenames in os.walk(self.library_path, followlinks=False):
+        for root_dir, subdirs, filenames in os.walk(self.library_path, followlinks=False):
+            subdirs[:] = [name for name in subdirs if not name.startswith(STAGING_PREFIX)]
             for filename in filenames:
                 if os.path.splitext(filename)[1].lower() not in AUDIO_EXTENSIONS:
                     continue

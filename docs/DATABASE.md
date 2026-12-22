@@ -186,6 +186,7 @@ results = db.execute(query, (now, 10)).fetchall()
 ### Queue given-up tracks again
 
 A track becomes `DEAD` after `FALLBACK_MAX_ATTEMPTS` failed downloads; `last_error` says why.
+`lyra --retry-dead` queues all of them again. To choose them by hand:
 
 ```sql
 UPDATE tracked_tracks

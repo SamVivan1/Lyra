@@ -4,7 +4,7 @@
 
 - [x] Iteration 1, data safety: WAL, versioned migrations, explicit `--repair-db`, `dry_run` as a store property, CI
 - [ ] Iteration 2, flow and state machine
-- [ ] Iteration 3, terminal UI
+- [x] Iteration 3, terminal UI: full screens with download progress, a plain mode for pipes and dumb terminals
 
 Deferred items from iteration 1: `docs/superpowers/iteration-1-follow-ups.md`.
 Design: `docs/superpowers/specs/2026-11-11-lyra-flow-tui-design.md`.
@@ -32,13 +32,32 @@ Ordered by impact. Every checked item was fixed on 2026-12-22, each with a test.
 - [x] 17. `music_automation.log` grows without rotation
 - [x] 18. A file deleted from the library stays in `local_library`, so its track counts as present until `--rescan`
 
+Found by a second audit on the same day, about running unattended:
+
+- [x] 19. A failed conversion or a killed container leaves a partial mp3, which the next run takes for the finished track
+- [x] 20. An outage YouTube does not name (HTTP 403, a full disk) uses up the attempts of the whole queue, and `DEAD` tracks have no way back
+- [x] 21. With the library disk unmounted, one download into the empty mount point makes the next scan remove the whole index
+- [x] 22. An exception for one track ends the fallback run, so every later track is never tried
+- [ ] 23. The first YouTube search result is taken without comparing its length or title
+- [ ] 24. An artist named `..` is written outside the library (part of iteration 2)
+- [ ] 25. Only the first 10 recommendations are read
+- [ ] 26. The health check only opens the database, so failing jobs look healthy
+
 ## Decisions
 
 - A failed download stays `NEW` with `next_retry_at` set (1, 2, 4, ... 24 h) and becomes `DEAD` after `FALLBACK_MAX_ATTEMPTS`. The other states of the design come with iteration 2.
 - When YouTube refuses the address or the network is down, the fallback run stops and counts no attempt, so an outage cannot use up the queue.
+- Three failures in a row with the same error count as an outage too: the run stops and those tracks wait an hour. Errors known to be about one video, such as "Video unavailable", are always counted.
+- The queue starts with tracks never tried, then those tried longest ago, so postponed tracks cannot hold back the rest.
+- A download is written to a `.lyra-partial-*` folder inside the artist or album folder and moved when it is complete. Scans skip these folders, and old ones are removed by the next download into the same folder.
+- When none of the indexed files of the download root exists, nothing is downloaded there. After emptying a library on purpose, run `--rescan`.
 - A repeated scan skips files whose path is already indexed. Tags edited in place need `--rescan`.
 - A scan removes the rows of deleted files, except under a root without any audio file: that is more likely an unmounted disk, and an emptied index would download the library again.
 - A `COMPLETED` track whose file is deleted stays `COMPLETED`. Nothing downloads it again, so deleting an unwanted track is final.
+- The TUI was done before iteration 2, because it does not depend on the state machine.
+- `questionary` reads text, `rich` draws everything else. Menus read keys through `cli/keys.py`, because a `questionary` list cannot show aligned columns.
+- While full screens are open, log lines go only to the log file.
+- Only a download with a progress callback runs through `Popen`; the batch path still uses `subprocess.run`.
 - The coverage gate covers the whole package at 80 %.
 
 ## Next step

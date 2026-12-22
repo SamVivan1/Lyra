@@ -75,12 +75,17 @@ python -m lyra --loop
 python -m lyra --interactive
 ```
 
+Search YouTube or paste a link, check the tags, then download. Move with the arrow keys or `hjkl`, choose with Enter, go back with Esc. Ctrl-C cancels a running download.
+
+Without a capable terminal, such as in a pipe, Lyra uses numbered menus. `--plain` selects them anywhere. In a container, use `docker run -it`.
+
 ### Common flags
 
 - `--dry-run` — simulate actions without making changes
 - `--limit X` — maximum artists to add in one run
 - `--add-only` — only add artists to Lidarr
 - `--fallback-only` — only run fallback downloads
+- `--retry-dead` — queue tracks again that were given up after too many failures
 - `--log-level DEBUG` — enable detailed logging
 
 ## 🐳 Docker

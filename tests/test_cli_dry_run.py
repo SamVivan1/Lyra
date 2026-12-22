@@ -99,10 +99,9 @@ def test_dry_session_prints_the_badge_once(db, monkeypatch, capsys):
         db_integration=CLIDatabaseIntegration(db_connection=db),
         dry_run=True,
     )
-    monkeypatch.setattr(cli, "_select_with_hjkl", lambda items, title: None)
+    monkeypatch.setattr(builtins, "input", lambda prompt: "q")
 
-    with pytest.raises(SystemExit):
-        cli.run()
+    cli.run()
 
     assert capsys.readouterr().out.count("DRY RUN") == 1
 
@@ -113,10 +112,9 @@ def test_wet_session_prints_no_badge(db, monkeypatch, capsys):
         downloader=MagicMock(),
         db_integration=CLIDatabaseIntegration(db_connection=db),
     )
-    monkeypatch.setattr(cli, "_select_with_hjkl", lambda items, title: None)
+    monkeypatch.setattr(builtins, "input", lambda prompt: "q")
 
-    with pytest.raises(SystemExit):
-        cli.run()
+    cli.run()
 
     assert "DRY RUN" not in capsys.readouterr().out
 

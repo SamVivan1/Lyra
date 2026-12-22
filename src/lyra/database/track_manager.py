@@ -104,6 +104,8 @@ class TrackStateManager:
         Get tracked tracks that are new (queued) and older than specified hours.
 
         A track that failed before is left out until its backoff has elapsed.
+        Tracks never tried come first, then the ones tried longest ago, so a
+        track that keeps failing cannot hold back the rest.
 
         Args:
             hours: Number of hours to check against (default: 24)
@@ -120,7 +122,7 @@ class TrackStateManager:
                     FROM tracked_tracks 
                     WHERE status = 'NEW'
                       AND (next_retry_at IS NULL OR next_retry_at <= ?)
-                    ORDER BY added_at ASC
+                    ORDER BY last_attempt_at ASC, added_at ASC
                 ''', (self._now_iso(),))
                 rows = cursor.fetchall()
 
@@ -201,6 +203,56 @@ class TrackStateManager:
                 f"Fallback download failed for {name} (attempt {attempts} of {max_attempts}). "
                 f"Next try in {wait_hours} h."
             )
+
+    def postpone(self, track_id: int, error: str) -> None:
+        """
+        Schedule a track for the next hour without counting an attempt.
+
+        Args:
+            track_id: Primary key ID
+            error: What went wrong, for the operator
+        """
+        if self.dry_run:
+            logger.info("[DRY RUN] Not postponing the tracked track")
+            return
+
+        now = datetime.now(timezone.utc)
+        try:
+            with self.db.get_connection() as conn:
+                conn.execute('''
+                    UPDATE tracked_tracks
+                    SET last_attempt_at = ?, next_retry_at = ?, last_error = ?, updated_at = ?
+                    WHERE id = ?
+                ''', (
+                    now.isoformat(), (now + timedelta(hours=1)).isoformat(),
+                    error[:500], now.isoformat(), track_id
+                ))
+                conn.commit()
+        except sqlite3.Error as e:
+            logger.error(f"Failed to postpone track id={track_id}: {e}")
+
+    def retry_dead_tracks(self) -> int:
+        """
+        Queue every given-up track again, with its attempts reset.
+
+        Returns:
+            Number of tracks queued, or that would be in a dry run
+        """
+        try:
+            with self.db.get_connection() as conn:
+                if self.dry_run:
+                    row = conn.execute("SELECT COUNT(*) FROM tracked_tracks WHERE status = 'DEAD'")
+                    return int(row.fetchone()[0])
+                cursor = conn.execute('''
+                    UPDATE tracked_tracks
+                    SET status = 'NEW', attempts = 0, next_retry_at = NULL, updated_at = ?
+                    WHERE status = 'DEAD'
+                ''', (self._now_iso(),))
+                conn.commit()
+                return cursor.rowcount
+        except sqlite3.Error as e:
+            logger.error(f"Failed to queue the given-up tracks again: {e}")
+            return 0
 
     def mark_tracked_track_completed(
         self,

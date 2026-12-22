@@ -136,11 +136,10 @@ def test_a_refusal_that_hits_every_track_stops_the_run_and_costs_no_attempt(
 
 
 def test_a_stuck_download_is_a_failure_and_leaves_no_partial_mp3(tmp_path, monkeypatch):
-    target = tmp_path / "Artist" / "Song.mp3"
-
     def run(command, timeout=None, **kwargs):
         assert timeout, "yt-dlp was started without a timeout"
-        target.write_bytes(b"half a file")
+        with open(command[command.index("--output") + 1] % {"ext": "mp3"}, "wb") as file:
+            file.write(b"half a file")
         raise subprocess.TimeoutExpired(command, timeout)
 
     monkeypatch.setattr("subprocess.run", run)
@@ -148,7 +147,7 @@ def test_a_stuck_download_is_a_failure_and_leaves_no_partial_mp3(tmp_path, monke
 
     assert downloader.download_track("Artist", "Song") is False
     assert "timed out" in downloader.last_error
-    assert not target.exists(), "the next run would take it for the finished track"
+    assert not list(tmp_path.rglob("*.mp3")), "the next run would take it for the finished track"
 
 
 @pytest.mark.parametrize("call, empty", [("get_search_results", []), ("get_video_info", {})])

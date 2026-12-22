@@ -10,7 +10,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional, Set
+from typing import List, Optional, Set, Union
 
 from .connection import DatabaseConnection
 
@@ -196,6 +196,23 @@ class StateManager:
         except sqlite3.Error as e:
             logger.error(f"Failed to read indexed file paths: {e}")
             return set()
+
+    def library_is_missing(self, root: Union[str, Path]) -> bool:
+        """
+        Whether a library root has lost every file the index knows under it.
+
+        That is what an unmounted disk looks like. A file written to the empty
+        mount point would hide the difference from the next scan, which would
+        then remove the whole library from the index.
+
+        Args:
+            root: Library root to check
+
+        Returns:
+            True if files are indexed under the root and none of them exists
+        """
+        indexed = [path for path in self.indexed_file_paths() if Path(path).is_relative_to(root)]
+        return bool(indexed) and not any(os.path.lexists(path) for path in indexed)
 
     def clear_local_library(self) -> bool:
         """

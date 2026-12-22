@@ -6,6 +6,7 @@ Provides CLI argument parsing and orchestration entry point.
 
 import argparse
 import logging
+import signal
 import sqlite3
 import sys
 import time
@@ -31,6 +32,16 @@ def setup_logging(log_level: str = "INFO") -> None:
     """Setup logging for the application."""
     configure_root_logger(getattr(logging, log_level))
     setup_logger("lyra", level=getattr(logging, log_level))
+
+
+def _exit_on_sigterm() -> None:
+    """
+    Make SIGTERM, which ``docker stop`` sends, end the process through its cleanup.
+
+    As PID 1 of a container the process would ignore the signal and be killed
+    after the grace period, in the middle of a download.
+    """
+    signal.signal(signal.SIGTERM, lambda _number, _frame: sys.exit(128 + signal.SIGTERM))
 
 
 def repair_database_mode(db_path: str) -> int:
@@ -125,7 +136,7 @@ def _open_initialised_database(db_path: str) -> Optional[DatabaseConnection]:
     return connection
 
 
-def run_interactive_mode(dry_run: bool = False) -> int:
+def run_interactive_mode(dry_run: bool = False, plain: bool = False) -> int:
     """
     Run the interactive manual-download CLI, returning the process exit code.
 
@@ -136,12 +147,14 @@ def run_interactive_mode(dry_run: bool = False) -> int:
 
     Args:
         dry_run: If True, nothing is downloaded, tagged or recorded.
+        plain: If True, use numbered menus instead of full screens.
 
     Returns:
         0 on a clean exit, 1 when the database cannot be opened.
     """
     from .cli import InteractiveDownloader
     from .cli.db_integration import CLIDatabaseIntegration
+    from .cli.io import create_io
 
     # Only what a manual download needs: this mode talks to neither
     # ListenBrainz nor Lidarr, so the batch credentials are not asked for.
@@ -155,6 +168,7 @@ def run_interactive_mode(dry_run: bool = False) -> int:
         db_integration=CLIDatabaseIntegration(
             db_connection=db_connection, dry_run=dry_run
         ),
+        io=create_io(plain=plain),
         dry_run=dry_run,
     )
     downloader.run()
@@ -223,6 +237,11 @@ Examples:
         help="Only run the fallback (YouTube) download logic"
     )
     parser.add_argument(
+        "--retry-dead",
+        action="store_true",
+        help="Queue the tracks given up after too many failures again, then run normally"
+    )
+    parser.add_argument(
         "--loop",
         action="store_true",
         help="Run continuously in a loop"
@@ -245,6 +264,11 @@ Examples:
         "-i",
         action="store_true",
         help="Run interactive downloader CLI"
+    )
+    parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="With --interactive: numbered menus instead of full screens"
     )
     parser.add_argument(
         "--repair-db",
@@ -282,11 +306,13 @@ Examples:
     if args.repair_db:
         return repair_database_mode(Config.DB_PATH)
 
+    _exit_on_sigterm()
+
     # Interactive mode comes first and validates only itself: it is the one mode
     # a manual download needs, and it needs no ListenBrainz or Lidarr account --
     # so the batch credentials must not stand between the operator and it.
     if args.interactive:
-        return run_interactive_mode(dry_run=args.dry_run)
+        return run_interactive_mode(dry_run=args.dry_run, plain=args.plain)
 
     try:
         # Validate configuration for the batch modes
@@ -302,6 +328,10 @@ Examples:
     # The dry-run flag is a property of the stores the orchestrator builds, so
     # it is handed over once here: every write path below then inherits it.
     orchestrator = ApplicationOrchestrator(db_connection, dry_run=args.dry_run)
+
+    if args.retry_dead:
+        queued = orchestrator.track_manager.retry_dead_tracks()
+        logger.info(f"{'[DRY RUN] Would queue' if args.dry_run else 'Queued'} {queued} given-up tracks again")
 
     force_rescan = args.rescan
 
