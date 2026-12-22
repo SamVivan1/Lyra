@@ -39,6 +39,7 @@ def _fits(artist, title, video, length_s=None):
         ("Rihanna", "Work (feat. Drake)", "Rihanna - Work ft. Drake", "x"),
         ("India.Arie", "Video", "India.Arie - Video", "x"),
         ("Oasis", "Live Forever", "Oasis - Live Forever", "x"),
+        ("Billy Joel", "Piano Man", "Billy Joel - Piano Man", "x"),
         ("Black Sabbath", "Black Sabbath", "Black Sabbath - Black Sabbath", "x"),
         ("Black Sabbath", "Black Sabbath", "Black Sabbath (Official Audio)", "Black Sabbath"),
         ("XXXTENTACION", "???", "XXXTENTACION - ??? (Audio)", "x"),
@@ -60,6 +61,13 @@ def test_the_wanted_recording_is_recognised(artist, title, video, channel):
         ("Tycho", "Awake", "Tycho - Awake (Full Album)", "x"),
         ("Aphex Twin", "Xtal", "Aphex Twin - Xtal 1 Hour, looped", "x"),
         ("Drake", "Hotline Bling", "Hotline Bling", "Somebody"),
+        ("HUNTR/X", "Takedown", "Takedown (Acapella)", "HUNTR/X - Topic"),
+        ("Radiohead", "Creep", "Radiohead - Creep (A Cappella)", "x"),
+        ("Radiohead", "Creep", "Radiohead - Creep (Vocals Only)", "x"),
+        ("Radiohead", "Creep", "Radiohead - Creep (Bass Boosted)", "x"),
+        ("Radiohead", "Creep", "Radiohead - Creep (Piano Version)", "x"),
+        ("KATSEYE", "Gnarly", "“Gnarly\" MV (Choreography Ver.) | KATSEYE", "KATSEYE"),
+        ("ILLIT", "Magnetic", "ILLIT - Magnetic (Dance Practice)", "ILLIT"),
     ],
 )
 def test_another_recording_is_refused(artist, title, video, channel):
