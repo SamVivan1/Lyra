@@ -26,10 +26,9 @@ RUN mkdir -p /app/data && chown -R app:app /app
 
 USER app
 
-# Healthy means the state database exists and answers a query. A loop process
-# that cannot open its own database is running but useless, so it must not
-# report healthy.
+# Healthy means the state database can be read and the last job of the loop did
+# its work. The loop outlives a failed job, so a running process proves nothing.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=45s --retries=3 \
-    CMD python -c "import os, sqlite3, sys; p = os.environ.get('DB_PATH', '/app/data/music_automation.db'); sys.exit(0 if os.path.exists(p) and sqlite3.connect(p).execute('SELECT 1').fetchone() else 1)"
+    CMD ["python", "-m", "lyra.health"]
 
 CMD ["python", "-m", "lyra", "--loop"]

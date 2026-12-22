@@ -54,6 +54,7 @@ src/lyra/
 ├── __init__.py              # Package definition
 ├── main.py                  # CLI entry point
 ├── config.py                # Configuration management
+├── health.py                # Result of the last job, read by the container health check
 ├── logging_config.py        # Logging setup
 │
 ├── database/                # Database abstraction layer
@@ -73,6 +74,7 @@ src/lyra/
 ├── downloader/              # Downloader and metadata management
 │   ├── __init__.py
 │   ├── downloader.py        # Core Downloader (yt-dlp wrapper)
+│   ├── search_match.py      # Which search result is the wanted recording
 │   ├── metadata_handler.py  # MetadataHandler (ID3 tagging)
 │   └── fallback_orchestrator.py  # FallbackOrchestrator (asks Lidarr, then downloads)
 │
@@ -300,6 +302,8 @@ If ListenBrainz or Lidarr cannot be asked, this step stops and tracks nothing.
    ↓
 5. For each queued track, FALLBACK_MAX_PER_RUN at most:
    ├─ TrackStateManager.claim() → RUNNING, unless another process has it
+   ├─ MusicBrainzClient.get_recording() → the length of the recording, if it can be asked
+   ├─ choose_result() → the search result with the right artist, title and length
    ├─ Downloader.download_track() → YouTube yt-dlp, into a .lyra-partial-* folder
    ├─ MetadataHandler.apply_metadata() → ID3 tags, then the file is moved into place
    ├─ StateManager.add_local_track() → local_library

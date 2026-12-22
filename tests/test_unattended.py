@@ -25,6 +25,8 @@ from lyra.database.track_manager import TrackStateManager
 from lyra.downloader.downloader import Downloader
 from lyra.downloader.fallback_orchestrator import FallbackOrchestrator
 
+from .yt_search import search_answer
+
 # An mp3 tag without entries: the least that takes tags.
 EMPTY_TAG = b"ID3\x04\x00\x00\x00\x00\x00\x00"
 FORBIDDEN = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
@@ -72,12 +74,17 @@ def _output(command):
 
 
 def _yt_dlp(monkeypatch, *outcomes):
-    """Fake yt-dlp: None writes the file, a string is an error. The last one repeats."""
+    """Fake yt-dlp: None writes the file, a string is an error. The last one repeats.
+
+    Returns the files the downloads were for; a search is always answered and not listed.
+    """
     queries = []
 
     def run(command, **kwargs):
+        if (found := search_answer(command)) is not None:
+            return found
         outcome = outcomes[min(len(queries), len(outcomes) - 1)]
-        queries.append(command[-1])
+        queries.append(_output(command))
         if outcome is not None:
             raise subprocess.CalledProcessError(1, command, output="", stderr=outcome)
         with open(_output(command), "wb") as file:
@@ -95,6 +102,8 @@ def test_a_failed_conversion_does_not_complete_the_track(lib, db, monkeypatch):
     _track(db, ("Artist", "Song"))
 
     def run(command, **kwargs):
+        if (found := search_answer(command)) is not None:
+            return found
         with open(_output(command), "wb") as file:
             file.write(b"half")
         raise subprocess.CalledProcessError(1, command, stderr="ERROR: Conversion failed!")
@@ -290,10 +299,10 @@ def test_an_unexpected_error_does_not_stop_the_others(lib, db, monkeypatch):
     _yt_dlp(monkeypatch, None)
     real = Downloader.download_track
 
-    def download_track(self, artist, track, dry_run=False):
+    def download_track(self, artist, track, **kwargs):
         if artist == "Bad":
             raise RuntimeError("surprise")
-        return real(self, artist, track, dry_run=dry_run)
+        return real(self, artist, track, **kwargs)
 
     monkeypatch.setattr(Downloader, "download_track", download_track)
     _fallback(db)

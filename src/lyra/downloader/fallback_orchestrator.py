@@ -10,7 +10,9 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Collection, Dict, List, Optional, Set, Tuple
 
+from ..api.base import APIError
 from ..api.lidarr import LidarrClient
+from ..api.musicbrainz import MusicBrainzClient
 from ..config import Config
 from ..database.connection import DatabaseConnection
 from ..database.state import StateManager
@@ -31,6 +33,7 @@ comparable = Downloader._comparable
 
 # Errors that are about one video, however many tracks in a row have them.
 TRACK_ERRORS = (
+    "no matching video",
     "produced no file",
     "Video unavailable",
     "Private video",
@@ -61,7 +64,8 @@ class FallbackOrchestrator:
         state_manager: Optional[StateManager] = None,
         downloader: Optional[Downloader] = None,
         db_connection: Optional[DatabaseConnection] = None,
-        lidarr_client: Optional[LidarrClient] = None
+        lidarr_client: Optional[LidarrClient] = None,
+        musicbrainz_client: Optional[MusicBrainzClient] = None
     ):
         """
         Initialize FallbackOrchestrator.
@@ -72,10 +76,13 @@ class FallbackOrchestrator:
             db_connection: DatabaseConnection instance
             lidarr_client: Asked what it is downloading. None means that there
                 is no Lidarr, so nothing waits for it.
+            musicbrainz_client: Asked how long a recording is. None means that
+                videos are chosen by their title alone.
         """
         self.state_manager = state_manager or StateManager(db_connection)
         self.downloader = downloader or Downloader()
         self.lidarr_client = lidarr_client
+        self.musicbrainz_client = musicbrainz_client
 
     @property
     def _store_dry_run(self) -> bool:
@@ -92,7 +99,7 @@ class FallbackOrchestrator:
             or getattr(self.downloader, "dry_run", False) is True
         )
 
-    def run_fallback(self, dry_run: bool = False, held_artists: Collection[str] = ()) -> None:
+    def run_fallback(self, dry_run: bool = False, held_artists: Collection[str] = ()) -> bool:
         """
         Download the tracks that are missing and that Lidarr is not downloading.
         
@@ -101,6 +108,10 @@ class FallbackOrchestrator:
             held_artists: Artists Lidarr was just given, or could not be given
                 because it failed. Its queue says nothing about them yet, so
                 their tracks stay as they are, for ``FALLBACK_HOURS`` at most.
+
+        Returns:
+            False when the library is missing or an outage stopped the run. A
+            track that fails for a reason of its own is no failure of the run.
 
         Raises:
             APIError: When Lidarr cannot be asked what it is downloading.
@@ -135,7 +146,7 @@ class FallbackOrchestrator:
                 missing.append(track)
         if not missing:
             logger.info("No pending tracks eligible for fallback")
-            return
+            return True
 
         library = self.downloader.library_path
         if self.state_manager.library_is_missing(library):
@@ -143,13 +154,14 @@ class FallbackOrchestrator:
                 f"None of the indexed files under {library} exists. Is the disk mounted? "
                 "Nothing is downloaded. If you emptied the library on purpose, run lyra --rescan."
             )
-            return
+            return False
 
         queued = self._queue_what_lidarr_does_not_bring(missing, held_artists, track_manager)
         batch = queued[:Config.FALLBACK_MAX_PER_RUN]
         logger.info(f"Downloading {len(batch)} of {len(queued)} tracks queued for fallback")
-        self._download(batch, track_manager, state_writes, dry_run)
+        succeeded = self._download(batch, track_manager, state_writes, dry_run)
         logger.info("Fallback check completed")
+        return succeeded
 
     def _queue_what_lidarr_does_not_bring(
         self,
@@ -211,13 +223,34 @@ class FallbackOrchestrator:
             moment = moment.replace(tzinfo=timezone.utc)
         return datetime.now(timezone.utc) - moment < timedelta(hours=Config.FALLBACK_HOURS)
 
+    def _length_of(self, recording_mbid: Optional[str]) -> Optional[float]:
+        """
+        Ask MusicBrainz how long a recording is.
+
+        Args:
+            recording_mbid: MusicBrainz recording ID, if known
+
+        Returns:
+            Seconds, or None when unknown. A MusicBrainz that is busy is no
+            reason to stop: the video still has to have the right title.
+        """
+        if self.musicbrainz_client is None or not recording_mbid:
+            return None
+        try:
+            recording = self.musicbrainz_client.get_recording(recording_mbid)
+        except APIError as e:
+            logger.warning(f"Choosing the video without the track length: {e}")
+            return None
+        milliseconds = (recording or {}).get("length")
+        return milliseconds / 1000 if milliseconds else None
+
     def _download(
         self,
         tracks: List[Dict[str, Any]],
         track_manager: TrackStateManager,
         state_writes: StateManager,
         dry_run: bool
-    ) -> None:
+    ) -> bool:
         """
         Download the tracks one by one and record how each one ended.
 
@@ -226,11 +259,15 @@ class FallbackOrchestrator:
             track_manager: Store for the statuses
             state_writes: Store for the library index
             dry_run: If True, don't perform actual downloads
+
+        Returns:
+            False when an outage stopped the run before the last track
         """
         # Failures with one and the same error, not counted yet: they are either
         # the start of an outage or, once something else happens, plain failures.
         streak: List[Tuple[int, str]] = []
         claimed: Optional[int] = None
+        outage = False
 
         def count_streak() -> None:
             while streak:
@@ -259,7 +296,10 @@ class FallbackOrchestrator:
                 # whose own store decides whether the file is written, and the
                 # manager above decides whether the row is completed.
                 try:
-                    success = self.downloader.download_track(artist, title, dry_run=dry_run)
+                    length_s = None if dry_run else self._length_of(track["recording_mbid"])
+                    success = self.downloader.download_track(
+                        artist, title, dry_run=dry_run, length_s=length_s
+                    )
                     blocked = not success and self.downloader.blocked
                     error = self.downloader.last_error or "unknown error"
                 except Exception as e:
@@ -292,6 +332,7 @@ class FallbackOrchestrator:
                     track_manager.release(track_id)
                     postpone_streak()
                     claimed = None
+                    outage = True
                     break
                 else:
                     if streak and _error_kind(streak[-1][1]) != _error_kind(error):
@@ -307,6 +348,7 @@ class FallbackOrchestrator:
                         )
                         postpone_streak()
                         claimed = None
+                        outage = True
                         break
                 claimed = None
             count_streak()
@@ -315,3 +357,4 @@ class FallbackOrchestrator:
             for abandoned_id in [failed_id for failed_id, _ in streak] + ([claimed] if claimed else []):
                 track_manager.release(abandoned_id)
             raise
+        return not outage

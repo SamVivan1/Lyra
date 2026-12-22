@@ -186,7 +186,7 @@ def test_a_track_taken_by_another_process_is_skipped(db, downloader):
     tracks.add_tracked_track(None, "Muse", "T0")
     tracks.add_tracked_track(None, "Muse", "T1")
 
-    def download(artist, title, dry_run):
+    def download(artist, title, **kwargs):
         if title == "T0":  # meanwhile, elsewhere
             assert tracks.claim(2) is True
         return True

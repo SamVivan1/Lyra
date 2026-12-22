@@ -205,7 +205,7 @@ def test_run_fallback_passes_the_flag_it_received(db, tmp_path):
     orchestrator.run_fallback(dry_run=True)
 
     downloader.download_track.assert_called_once_with(
-        "Fallback Artist", "Fallback Song", dry_run=True
+        "Fallback Artist", "Fallback Song", dry_run=True, length_s=None
     )
     assert _count(db, "local_library") == 0
 

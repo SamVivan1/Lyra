@@ -16,6 +16,8 @@ from lyra.database.track_manager import TrackStateManager
 from lyra.downloader.downloader import Downloader
 from lyra.downloader.fallback_orchestrator import FallbackOrchestrator
 
+from .yt_search import search_answer
+
 
 @pytest.fixture
 def db(tmp_path):
@@ -46,6 +48,8 @@ def _yt_dlp_fails_with(monkeypatch, stderr):
     started = []
 
     def run(command, **kwargs):
+        if (found := search_answer(command)) is not None:
+            return found
         started.append(command)
         raise subprocess.CalledProcessError(1, command, output="", stderr=stderr)
 
@@ -137,6 +141,8 @@ def test_a_refusal_that_hits_every_track_stops_the_run_and_costs_no_attempt(
 
 def test_a_stuck_download_is_a_failure_and_leaves_no_partial_mp3(tmp_path, monkeypatch):
     def run(command, timeout=None, **kwargs):
+        if (found := search_answer(command)) is not None:
+            return found
         assert timeout, "yt-dlp was started without a timeout"
         with open(command[command.index("--output") + 1] % {"ext": "mp3"}, "wb") as file:
             file.write(b"half a file")
