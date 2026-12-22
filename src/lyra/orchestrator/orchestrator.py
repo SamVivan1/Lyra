@@ -5,9 +5,10 @@ Coordinates artist addition, track tracking, and fallback downloads.
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Set
 
 from ..api import LidarrClient, ListenBrainzClient
+from ..api.base import APIError
 from ..api.listenbrainz import CreditedArtist
 from ..config import Config
 from ..database.connection import DatabaseConnection
@@ -76,6 +77,8 @@ class ApplicationOrchestrator:
         self.lidarr_client = LidarrClient()
         self.track_manager = TrackStateManager(self.db, dry_run=self.dry_run)
         self.fallback_orchestrator = FallbackOrchestrator(self.state_manager)
+        # Artists of the current run whose state in Lidarr is not known yet.
+        self.held_artists: Set[str] = set()
 
     def _add_artist_to_lidarr(self, artist: CreditedArtist, dry_run: bool) -> bool:
         """
@@ -116,8 +119,13 @@ class ApplicationOrchestrator:
             
         Returns:
             Number of artists successfully added
+
+        Raises:
+            APIError: When ListenBrainz or Lidarr cannot be asked. Nothing is
+                tracked then; the recommendations are still there next time.
         """
         dry_run = dry_run or self.dry_run
+        self.held_artists = set()
 
         logger.info("Starting artist addition from ListenBrainz recommendations...")
         
@@ -156,7 +164,14 @@ class ApplicationOrchestrator:
                 logger.info(f"Adding new artist: {artist.name}")
                 # Known from here on even if the add fails: once per run is enough.
                 known_artists.add(artist.name.lower())
-                if self._add_artist_to_lidarr(artist, dry_run):
+                try:
+                    added = self._add_artist_to_lidarr(artist, dry_run)
+                except APIError as e:
+                    logger.error(f"Could not add '{artist.name}' to Lidarr, trying again next run: {e}")
+                    self.held_artists.add(artist.name)
+                    continue
+                if added:
+                    self.held_artists.add(artist.name)
                     self.state_manager.add_artist(
                         artist.name,
                         recommended_tracks=[r.title for r in recommendations if artist in r.artists]
@@ -187,8 +202,14 @@ class ApplicationOrchestrator:
         
         Args:
             dry_run: If True, don't perform actual downloads
+
+        Raises:
+            APIError: When Lidarr cannot be asked what it is downloading
         """
-        self.fallback_orchestrator.run_fallback(dry_run=dry_run or self.dry_run)
+        self.fallback_orchestrator.lidarr_client = self.lidarr_client
+        self.fallback_orchestrator.run_fallback(
+            dry_run=dry_run or self.dry_run, held_artists=self.held_artists
+        )
 
     def ensure_library_indexed(self, force_rescan: bool = False) -> None:
         """

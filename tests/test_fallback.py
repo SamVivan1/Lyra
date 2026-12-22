@@ -28,7 +28,7 @@ def test_run_fallback_completes_missing_track(tmp_path):
     orchestrator.run_fallback(dry_run=False)
 
     assert state_manager.track_exists(artist="Fallback Artist", title="Fallback Song")
-    pending = track_manager.get_pending_tracked_tracks(hours=0)
+    pending = track_manager.get_pending_tracked_tracks()
     assert pending == []
 
 
@@ -53,5 +53,5 @@ def test_run_fallback_skips_existing_local_track(tmp_path):
     orchestrator.run_fallback(dry_run=False)
 
     orchestrator.downloader.download_track.assert_not_called()
-    pending = track_manager.get_pending_tracked_tracks(hours=0)
+    pending = track_manager.get_pending_tracked_tracks()
     assert pending == []

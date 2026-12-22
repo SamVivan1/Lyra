@@ -144,14 +144,21 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 - `artist`: Artist name
 - `title`: Track title
 - `source`: Source of recommendation (default: 'listenbrainz')
-- `status`: State machine value: `NEW`, `WAITING_LIDARR`, `QUEUED_FALLBACK`, `RUNNING`, `COMPLETED`, `FAILED`, `DEAD` (default: `NEW`)
+- `status`: State machine value (default: `NEW`)
+  - `NEW`: not looked at yet, or its artist was only just given to Lidarr
+  - `WAITING_LIDARR`: Lidarr is downloading its album
+  - `QUEUED_FALLBACK`: to be downloaded from YouTube, now or after the backoff
+  - `RUNNING`: a process is downloading it
+  - `COMPLETED`: the file is there
+  - `DEAD`: given up after too many failures
+  - `FAILED`: reserved, not used
 - `added_at`: Timestamp when track was added to tracking (never rewritten)
 - `updated_at`: Timestamp of the last status change
 - `attempts`: Download attempts so far (default: 0)
 - `last_attempt_at`: When the last attempt started (nullable)
 - `next_retry_at`: Earliest time the backoff allows another attempt (nullable)
 - `last_error`: The last failure, truncated to 500 characters (nullable)
-- `lidarr_checked_at`: When Lidarr was last consulted for this track (nullable)
+- `lidarr_checked_at`: When Lidarr was first seen downloading this track (nullable). The wait of `FALLBACK_HOURS` counts from here
 
 **Constraints**:
 - The natural key is a UNIQUE index on `(artist COLLATE NOCASE, title COLLATE NOCASE)`; `recording_mbid` is an attribute, not part of the key
@@ -164,7 +171,7 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 
 ## Query Examples
 
-### Find tracks eligible for fallback (queue head, backoff elapsed)
+### Find tracks that still need a file (backoff elapsed)
 
 ```python
 from datetime import datetime, timezone
@@ -172,15 +179,14 @@ from datetime import datetime, timezone
 now = datetime.now(timezone.utc).isoformat()
 
 query = """
-SELECT id, recording_mbid, artist, title, source, added_at, attempts
+SELECT id, recording_mbid, artist, title, status, added_at, lidarr_checked_at
 FROM tracked_tracks
-WHERE status = 'QUEUED_FALLBACK'
-  AND COALESCE(next_retry_at, added_at) <= ?
-ORDER BY COALESCE(next_retry_at, added_at) ASC
-LIMIT ?
+WHERE status IN ('NEW', 'WAITING_LIDARR', 'QUEUED_FALLBACK')
+  AND (next_retry_at IS NULL OR next_retry_at <= ?)
+ORDER BY last_attempt_at ASC, added_at ASC
 """
 
-results = db.execute(query, (now, 10)).fetchall()
+results = db.execute(query, (now,)).fetchall()
 ```
 
 ### Queue given-up tracks again
@@ -190,7 +196,7 @@ A track becomes `DEAD` after `FALLBACK_MAX_ATTEMPTS` failed downloads; `last_err
 
 ```sql
 UPDATE tracked_tracks
-SET status = 'NEW', attempts = 0, next_retry_at = NULL
+SET status = 'NEW', attempts = 0, next_retry_at = NULL, lidarr_checked_at = NULL
 WHERE status = 'DEAD';
 ```
 

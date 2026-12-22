@@ -14,6 +14,7 @@ import time
 import pytest
 
 from lyra import main as main_module
+from lyra.api.lidarr import LidarrClient
 from lyra.cli.db_integration import CLIDatabaseIntegration
 from lyra.cli.interactive import InteractiveDownloader
 from lyra.config import Config
@@ -24,6 +25,8 @@ from lyra.database.track_manager import TrackStateManager
 from lyra.downloader.downloader import Downloader
 from lyra.downloader.fallback_orchestrator import FallbackOrchestrator
 
+# An mp3 tag without entries: the least that takes tags.
+EMPTY_TAG = b"ID3\x04\x00\x00\x00\x00\x00\x00"
 FORBIDDEN = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
 
 
@@ -78,7 +81,7 @@ def _yt_dlp(monkeypatch, *outcomes):
         if outcome is not None:
             raise subprocess.CalledProcessError(1, command, output="", stderr=outcome)
         with open(_output(command), "wb") as file:
-            file.write(b"audio")
+            file.write(EMPTY_TAG)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     monkeypatch.setattr("subprocess.run", run)
@@ -102,7 +105,7 @@ def test_a_failed_conversion_does_not_complete_the_track(lib, db, monkeypatch):
         _fallback(db)
         _backoff_elapses(db)
 
-    assert (_rows(db)[0]["status"], _rows(db)[0]["attempts"]) == ("NEW", 2)
+    assert (_rows(db)[0]["status"], _rows(db)[0]["attempts"]) == ("QUEUED_FALLBACK", 2)
     assert [path for path in lib.rglob("*") if path.is_file()] == []
 
 
@@ -121,7 +124,7 @@ def test_a_file_left_by_a_killed_process_is_not_the_track(lib, db, monkeypatch):
     _fallback(db)
 
     assert len(queries) == 1
-    assert (lib / "Artist" / "Song.mp3").read_bytes() == b"audio"
+    assert (lib / "Artist" / "Song.mp3").read_bytes().startswith(b"ID3")
     assert not left_over.exists()
 
 
@@ -157,7 +160,7 @@ def test_an_outage_costs_no_attempt_and_stops_the_run(lib, db, monkeypatch):
     _fallback(db)
 
     assert len(queries) == 3
-    assert {(r["status"], r["attempts"]) for r in _rows(db)} == {("NEW", 0)}
+    assert {(r["status"], r["attempts"]) for r in _rows(db)} == {("QUEUED_FALLBACK", 0)}
     assert _rows(db)[0]["last_error"] == FORBIDDEN
 
 
@@ -212,6 +215,7 @@ def test_given_up_tracks_can_be_queued_again(db):
 
 
 def test_the_retry_dead_option_reaches_the_queue(lib, db, monkeypatch):
+    monkeypatch.setattr(LidarrClient, "get_queued_tracks", lambda self, artists: [])
     _track(db, ("A", "T"))
     TrackStateManager(db).record_failed_attempt(1, "x", max_attempts=1)
     _yt_dlp(monkeypatch, None)
@@ -278,7 +282,7 @@ def test_a_track_whose_folder_cannot_be_made_does_not_stop_the_others(lib, db, m
 
     _fallback(db)
 
-    assert [(r["status"], r["attempts"]) for r in _rows(db)] == [("NEW", 1), ("COMPLETED", 0)]
+    assert [(r["status"], r["attempts"]) for r in _rows(db)] == [("QUEUED_FALLBACK", 1), ("COMPLETED", 0)]
 
 
 def test_an_unexpected_error_does_not_stop_the_others(lib, db, monkeypatch):
@@ -294,5 +298,5 @@ def test_an_unexpected_error_does_not_stop_the_others(lib, db, monkeypatch):
     monkeypatch.setattr(Downloader, "download_track", download_track)
     _fallback(db)
 
-    assert [r["status"] for r in _rows(db)] == ["NEW", "COMPLETED"]
+    assert [r["status"] for r in _rows(db)] == ["QUEUED_FALLBACK", "COMPLETED"]
     assert "surprise" in _rows(db)[0]["last_error"]

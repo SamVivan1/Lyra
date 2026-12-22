@@ -308,7 +308,7 @@ def test_a_download_reports_its_progress(tmp_path, monkeypatch):
         "import sys; a = sys.argv; out = a[a.index('--output') + 1].replace('%(ext)s', 'mp3')\n"
         "print('LYRA|5|10|NA|NA|NA', flush=True)\n"
         "print('LYRA-PP|ExtractAudio|started', file=sys.stderr, flush=True)\n"
-        "open(out, 'wb').close(); print(out)"
+        "open(out, 'wb').write(b'ID3' + bytes([4, 0, 0, 0, 0, 0, 0])); print(out)"
     ))
     seen = []
     downloader = Downloader(library_path=str(tmp_path))

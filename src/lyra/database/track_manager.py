@@ -7,11 +7,19 @@ Manages tracked_tracks table for per-track fallback status and completion.
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from .connection import DatabaseConnection
 
 logger = logging.getLogger(__name__)
+
+# The statuses of a track that still needs a file and that no process works on.
+OPEN_STATUSES = ("NEW", "WAITING_LIDARR", "QUEUED_FALLBACK")
+_OPEN_PLACEHOLDERS = ", ".join("?" for _ in OPEN_STATUSES)
+
+# A download is stopped after 15 minutes, and up to three failed ones are held
+# before they are counted. A claim older than this belongs to a dead process.
+ABANDONED_AFTER = timedelta(hours=2)
 
 
 class TrackStateManager:
@@ -99,59 +107,131 @@ class TrackStateManager:
             logger.debug(f"Track '{artist} - {title}' already being tracked")
         return inserted
 
-    def get_pending_tracked_tracks(self, hours: int = 24) -> List[Dict[str, Any]]:
+    def get_pending_tracked_tracks(self) -> List[Dict[str, Any]]:
         """
-        Get tracked tracks that are new (queued) and older than specified hours.
+        Get the tracks that still need a file, except those waiting for a retry.
 
-        A track that failed before is left out until its backoff has elapsed.
         Tracks never tried come first, then the ones tried longest ago, so a
         track that keeps failing cannot hold back the rest.
 
-        Args:
-            hours: Number of hours to check against (default: 24)
-            
         Returns:
-            List of pending track dictionaries with id, recording_mbid, artist, title, source, added_at
+            List of dictionaries with id, recording_mbid, artist, title, status,
+            added_at and lidarr_checked_at
         """
-        pending_tracks: List[Dict[str, Any]] = []
         try:
             with self.db.get_connection() as conn:
-                cursor = conn.cursor()
-                cursor.execute('''
-                    SELECT id, recording_mbid, artist, title, source, added_at 
-                    FROM tracked_tracks 
-                    WHERE status = 'NEW'
+                rows = conn.execute(f'''
+                    SELECT id, recording_mbid, artist, title, status, added_at, lidarr_checked_at
+                    FROM tracked_tracks
+                    WHERE status IN ({_OPEN_PLACEHOLDERS})
                       AND (next_retry_at IS NULL OR next_retry_at <= ?)
                     ORDER BY last_attempt_at ASC, added_at ASC
-                ''', (self._now_iso(),))
-                rows = cursor.fetchall()
-
-                now = datetime.now(timezone.utc)
-                for row in rows:
-                    track_id, recording_mbid, artist, title, source, added_at_str = row
-                    try:
-                        added_at = datetime.fromisoformat(added_at_str)
-                        if added_at.tzinfo is None:
-                            added_at = added_at.replace(tzinfo=timezone.utc)
-                        
-                        delta = now - added_at
-                        if delta.total_seconds() > hours * 3600:
-                            pending_tracks.append({
-                                'id': track_id,
-                                'recording_mbid': recording_mbid,
-                                'artist': artist,
-                                'title': title,
-                                'source': source,
-                                'added_at': added_at_str
-                            })
-                    except ValueError as e:
-                        logger.error(f"Error parsing timestamp for track id={track_id}: {e}")
-                
-                logger.debug(f"Found {len(pending_tracks)} pending tracks")
-                return pending_tracks
+                ''', (*OPEN_STATUSES, self._now_iso())).fetchall()
+                logger.debug(f"Found {len(rows)} pending tracks")
+                return [dict(row) for row in rows]
         except sqlite3.Error as e:
             logger.error(f"Failed to get pending tracked tracks: {e}")
             return []
+
+    def _write(self, action: str, sql: str, parameters: Sequence[Any]) -> int:
+        """
+        Run one UPDATE and return the number of rows it changed.
+
+        Args:
+            action: What the statement does, for the log
+            sql: The statement
+            parameters: Its parameters
+
+        Returns:
+            Number of changed rows, 0 in a dry run and when the write failed
+        """
+        if self.dry_run:
+            logger.debug(f"[DRY RUN] Not doing this: {action}")
+            return 0
+        try:
+            with self.db.get_connection() as conn:
+                cursor = conn.execute(sql, parameters)
+                conn.commit()
+                return cursor.rowcount
+        except sqlite3.Error as e:
+            logger.error(f"Failed to {action}: {e}")
+            return 0
+
+    def wait_for_lidarr(self, track_id: int) -> None:
+        """
+        Note that Lidarr is downloading the album of a track.
+
+        ``lidarr_checked_at`` keeps the time this was first seen, because the
+        wait is limited: a stuck Lidarr queue must not hold a track for ever.
+
+        Args:
+            track_id: Primary key ID
+        """
+        now = self._now_iso()
+        self._write(f"let track id={track_id} wait for Lidarr", f'''
+            UPDATE tracked_tracks
+            SET status = 'WAITING_LIDARR', updated_at = ?,
+                lidarr_checked_at = COALESCE(lidarr_checked_at, ?)
+            WHERE id = ? AND status IN ({_OPEN_PLACEHOLDERS})
+        ''', (now, now, track_id, *OPEN_STATUSES))
+
+    def queue_for_fallback(self, track_id: int) -> None:
+        """
+        Hand a track to the YouTube fallback.
+
+        Args:
+            track_id: Primary key ID
+        """
+        self._write(f"queue track id={track_id} for the fallback", f'''
+            UPDATE tracked_tracks SET status = 'QUEUED_FALLBACK', updated_at = ?
+            WHERE id = ? AND status IN ({_OPEN_PLACEHOLDERS})
+        ''', (self._now_iso(), track_id, *OPEN_STATUSES))
+
+    def claim(self, track_id: int) -> bool:
+        """
+        Take a queued track for downloading, unless another process has it.
+
+        One statement decides, so two processes cannot both get the same track.
+
+        Args:
+            track_id: Primary key ID
+
+        Returns:
+            True if the track is this process's to download
+        """
+        if self.dry_run:
+            return True
+        now = self._now_iso()
+        return self._write(f"claim track id={track_id}", '''
+            UPDATE tracked_tracks SET status = 'RUNNING', last_attempt_at = ?, updated_at = ?
+            WHERE id = ? AND status = 'QUEUED_FALLBACK'
+              AND (next_retry_at IS NULL OR next_retry_at <= ?)
+        ''', (now, now, track_id, now)) > 0
+
+    def release(self, track_id: int) -> None:
+        """
+        Put a claimed track back in the queue without counting an attempt.
+
+        Args:
+            track_id: Primary key ID
+        """
+        self._write(f"release track id={track_id}", '''
+            UPDATE tracked_tracks SET status = 'QUEUED_FALLBACK', updated_at = ?
+            WHERE id = ? AND status = 'RUNNING'
+        ''', (self._now_iso(), track_id))
+
+    def requeue_abandoned(self) -> int:
+        """
+        Put back the tracks whose process died in the middle of a download.
+
+        Returns:
+            Number of tracks put back
+        """
+        now = datetime.now(timezone.utc)
+        return self._write("requeue abandoned downloads", '''
+            UPDATE tracked_tracks SET status = 'QUEUED_FALLBACK', updated_at = ?
+            WHERE status = 'RUNNING' AND (last_attempt_at IS NULL OR last_attempt_at < ?)
+        ''', (now.isoformat(), (now - ABANDONED_AFTER).isoformat()))
 
     def record_failed_attempt(self, track_id: int, error: str, max_attempts: int) -> None:
         """
@@ -187,7 +267,7 @@ class TrackStateManager:
                         last_error = ?, updated_at = ?
                     WHERE id = ?
                 ''', (
-                    'DEAD' if dead else 'NEW', attempts, now.isoformat(), next_retry_at,
+                    'DEAD' if dead else 'QUEUED_FALLBACK', attempts, now.isoformat(), next_retry_at,
                     error[:500], now.isoformat(), track_id
                 ))
                 conn.commit()
@@ -212,24 +292,16 @@ class TrackStateManager:
             track_id: Primary key ID
             error: What went wrong, for the operator
         """
-        if self.dry_run:
-            logger.info("[DRY RUN] Not postponing the tracked track")
-            return
-
         now = datetime.now(timezone.utc)
-        try:
-            with self.db.get_connection() as conn:
-                conn.execute('''
-                    UPDATE tracked_tracks
-                    SET last_attempt_at = ?, next_retry_at = ?, last_error = ?, updated_at = ?
-                    WHERE id = ?
-                ''', (
-                    now.isoformat(), (now + timedelta(hours=1)).isoformat(),
-                    error[:500], now.isoformat(), track_id
-                ))
-                conn.commit()
-        except sqlite3.Error as e:
-            logger.error(f"Failed to postpone track id={track_id}: {e}")
+        self._write(f"postpone track id={track_id}", '''
+            UPDATE tracked_tracks
+            SET status = 'QUEUED_FALLBACK', last_attempt_at = ?, next_retry_at = ?,
+                last_error = ?, updated_at = ?
+            WHERE id = ?
+        ''', (
+            now.isoformat(), (now + timedelta(hours=1)).isoformat(),
+            error[:500], now.isoformat(), track_id
+        ))
 
     def retry_dead_tracks(self) -> int:
         """
@@ -245,7 +317,8 @@ class TrackStateManager:
                     return int(row.fetchone()[0])
                 cursor = conn.execute('''
                     UPDATE tracked_tracks
-                    SET status = 'NEW', attempts = 0, next_retry_at = NULL, updated_at = ?
+                    SET status = 'NEW', attempts = 0, next_retry_at = NULL,
+                        lidarr_checked_at = NULL, updated_at = ?
                     WHERE status = 'DEAD'
                 ''', (self._now_iso(),))
                 conn.commit()

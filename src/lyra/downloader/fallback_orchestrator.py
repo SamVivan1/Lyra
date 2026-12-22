@@ -1,15 +1,20 @@
 """
 Fallback orchestrator for YouTube downloads.
 
-Manages the fallback process when tracks are not found in Lidarr after 24 hours.
+Finds the tracks that Lidarr is not downloading and gets them from YouTube.
 """
 
 import logging
 import re
-from typing import List, Optional, Tuple
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Collection, Dict, List, Optional, Set, Tuple
 
+from ..api.lidarr import LidarrClient
+from ..config import Config
 from ..database.connection import DatabaseConnection
 from ..database.state import StateManager
+from ..database.track_manager import TrackStateManager
 from .downloader import Downloader
 
 logger = logging.getLogger(__name__)
@@ -17,6 +22,12 @@ logger = logging.getLogger(__name__)
 # The same error on this many tracks in a row is an outage: an outdated yt-dlp,
 # a full disk, a folder nobody may write to.
 OUTAGE_AFTER = 3
+
+# Seconds between two downloads, because YouTube blocks addresses that hurry.
+DOWNLOAD_PAUSE_S = 5
+
+# File names and Lidarr spell the same name with other punctuation and case.
+comparable = Downloader._comparable
 
 # Errors that are about one video, however many tracks in a row have them.
 TRACK_ERRORS = (
@@ -39,16 +50,18 @@ def _error_kind(error: str) -> str:
 
 class FallbackOrchestrator:
     """
-    Orchestrates fallback YouTube downloads for missing tracks.
-    
-    Checks pending tracks after 24 hours and downloads via YouTube if not found locally.
+    Downloads the tracks Lidarr does not bring from YouTube.
+
+    A track Lidarr is downloading right now waits, for ``FALLBACK_HOURS`` at
+    most. Every other missing track is downloaded without delay.
     """
 
     def __init__(
         self,
         state_manager: Optional[StateManager] = None,
         downloader: Optional[Downloader] = None,
-        db_connection: Optional[DatabaseConnection] = None
+        db_connection: Optional[DatabaseConnection] = None,
+        lidarr_client: Optional[LidarrClient] = None
     ):
         """
         Initialize FallbackOrchestrator.
@@ -57,9 +70,12 @@ class FallbackOrchestrator:
             state_manager: StateManager instance (creates new if None)
             downloader: Downloader instance (creates new if None)
             db_connection: DatabaseConnection instance
+            lidarr_client: Asked what it is downloading. None means that there
+                is no Lidarr, so nothing waits for it.
         """
         self.state_manager = state_manager or StateManager(db_connection)
         self.downloader = downloader or Downloader()
+        self.lidarr_client = lidarr_client
 
     @property
     def _store_dry_run(self) -> bool:
@@ -76,20 +92,23 @@ class FallbackOrchestrator:
             or getattr(self.downloader, "dry_run", False) is True
         )
 
-    def run_fallback(self, dry_run: bool = False) -> None:
+    def run_fallback(self, dry_run: bool = False, held_artists: Collection[str] = ()) -> None:
         """
-        Execute fallback download logic for pending tracks.
+        Download the tracks that are missing and that Lidarr is not downloading.
         
         Args:
             dry_run: If True, don't perform actual downloads
+            held_artists: Artists Lidarr was just given, or could not be given
+                because it failed. Its queue says nothing about them yet, so
+                their tracks stay as they are, for ``FALLBACK_HOURS`` at most.
+
+        Raises:
+            APIError: When Lidarr cannot be asked what it is downloading.
+                Nothing is downloaded then.
         """
         dry_run = dry_run or self._store_dry_run
 
         logger.info("Starting fallback check...")
-
-        # Import TrackStateManager locally to avoid circular imports
-        from ..config import Config
-        from ..database.track_manager import TrackStateManager
 
         # The flag travels with the store: this manager is built for the run,
         # and so is a dry state manager if the injected one is not one already.
@@ -97,8 +116,24 @@ class FallbackOrchestrator:
         state_writes = self.state_manager
         if dry_run and getattr(state_writes, "dry_run", False) is not True:
             state_writes = StateManager(self.state_manager.db, dry_run=True)
-        pending_tracks = track_manager.get_pending_tracked_tracks(hours=Config.FALLBACK_HOURS)
-        if not pending_tracks:
+
+        abandoned = track_manager.requeue_abandoned()
+        if abandoned:
+            logger.warning(f"Queued {abandoned} tracks again whose download was interrupted")
+
+        missing = []
+        for track in track_manager.get_pending_tracked_tracks():
+            if self.state_manager.track_exists(
+                artist=track["artist"], title=track["title"], recording_mbid=track["recording_mbid"]
+            ):
+                logger.info(
+                    f"Track '{track['artist']} - {track['title']}' is available locally. "
+                    "Marking as completed."
+                )
+                track_manager.mark_tracked_track_completed(track_id=track["id"])
+            else:
+                missing.append(track)
+        if not missing:
             logger.info("No pending tracks eligible for fallback")
             return
 
@@ -110,95 +145,173 @@ class FallbackOrchestrator:
             )
             return
 
-        logger.info(f"Found {len(pending_tracks)} pending tracks for fallback")
+        queued = self._queue_what_lidarr_does_not_bring(missing, held_artists, track_manager)
+        batch = queued[:Config.FALLBACK_MAX_PER_RUN]
+        logger.info(f"Downloading {len(batch)} of {len(queued)} tracks queued for fallback")
+        self._download(batch, track_manager, state_writes, dry_run)
+        logger.info("Fallback check completed")
 
+    def _queue_what_lidarr_does_not_bring(
+        self,
+        tracks: List[Dict[str, Any]],
+        held_artists: Collection[str],
+        track_manager: TrackStateManager
+    ) -> List[Dict[str, Any]]:
+        """
+        Sort the missing tracks into waiting and queued ones.
+
+        Args:
+            tracks: Rows of the missing tracks
+            held_artists: See :meth:`run_fallback`
+            track_manager: Store for the new statuses
+
+        Returns:
+            The tracks to download, in the given order
+        """
+        held = {name.casefold() for name in held_artists}
+        may_wait = {
+            track["id"] for track in tracks
+            if track["lidarr_checked_at"] is None or self._is_recent(track["lidarr_checked_at"])
+        } if Config.FALLBACK_HOURS > 0 else set()
+
+        mbids: Set[str] = set()
+        names: Set[Tuple[str, str]] = set()
+        if self.lidarr_client is not None and may_wait:
+            artists = {track["artist"] for track in tracks if track["id"] in may_wait}
+            for coming in self.lidarr_client.get_queued_tracks(artists):
+                names.add((comparable(coming.artist), comparable(coming.title)))
+                if coming.recording_mbid:
+                    mbids.add(coming.recording_mbid)
+
+        queued = []
+        for track in tracks:
+            name = f"'{track['artist']} - {track['title']}'"
+            if track["artist"].casefold() in held and self._is_recent(track["added_at"]):
+                logger.info(f"Lidarr has not looked for {name} yet; leaving it for the next run")
+            elif track["id"] in may_wait and (
+                track["recording_mbid"] in mbids
+                or (comparable(track["artist"]), comparable(track["title"])) in names
+            ):
+                logger.info(f"Lidarr is downloading {name}; waiting for it")
+                track_manager.wait_for_lidarr(track["id"])
+            else:
+                if track["status"] != "QUEUED_FALLBACK":
+                    track_manager.queue_for_fallback(track["id"])
+                queued.append(track)
+        return queued
+
+    @staticmethod
+    def _is_recent(timestamp: str) -> bool:
+        """Whether this happened less than ``FALLBACK_HOURS`` ago."""
+        try:
+            moment = datetime.fromisoformat(timestamp)
+        except ValueError:
+            return False
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - moment < timedelta(hours=Config.FALLBACK_HOURS)
+
+    def _download(
+        self,
+        tracks: List[Dict[str, Any]],
+        track_manager: TrackStateManager,
+        state_writes: StateManager,
+        dry_run: bool
+    ) -> None:
+        """
+        Download the tracks one by one and record how each one ended.
+
+        Args:
+            tracks: Rows of the tracks to download
+            track_manager: Store for the statuses
+            state_writes: Store for the library index
+            dry_run: If True, don't perform actual downloads
+        """
         # Failures with one and the same error, not counted yet: they are either
         # the start of an outage or, once something else happens, plain failures.
         streak: List[Tuple[int, str]] = []
+        claimed: Optional[int] = None
 
         def count_streak() -> None:
-            for failed_id, failure in streak:
+            while streak:
+                failed_id, failure = streak.pop(0)
                 track_manager.record_failed_attempt(
                     failed_id, failure, max_attempts=Config.FALLBACK_MAX_ATTEMPTS
                 )
-            streak.clear()
 
         def postpone_streak() -> None:
-            for failed_id, failure in streak:
-                track_manager.postpone(failed_id, failure)
-            streak.clear()
+            while streak:
+                track_manager.postpone(*streak.pop(0))
 
-        for track_info in pending_tracks:
-            track_id = track_info["id"]
-            artist = track_info["artist"]
-            title = track_info["title"]
-            recording_mbid = track_info.get("recording_mbid")
+        try:
+            for number, track in enumerate(tracks):
+                track_id, artist, title = track["id"], track["artist"], track["title"]
+                if not track_manager.claim(track_id):
+                    logger.info(f"Another process has taken '{artist} - {title}'")
+                    continue
+                claimed = track_id
+                if number and not dry_run:
+                    time.sleep(DOWNLOAD_PAUSE_S)
 
-            # Check if track exists locally
-            if self.state_manager.track_exists(
-                artist=artist,
-                title=title,
-                recording_mbid=recording_mbid
-            ):
-                logger.info(
-                    f"Track '{artist} - {title}' is available locally. "
-                    "Marking as completed."
-                )
-                track_manager.mark_tracked_track_completed(track_id=track_id)
-                continue
+                logger.info(f"Triggering fallback download for '{artist} - {title}'")
 
-            logger.info(f"Triggering fallback download for '{artist} - {title}'")
+                # One path for both modes: the dry-run flag reaches the downloader,
+                # whose own store decides whether the file is written, and the
+                # manager above decides whether the row is completed.
+                try:
+                    success = self.downloader.download_track(artist, title, dry_run=dry_run)
+                    blocked = not success and self.downloader.blocked
+                    error = self.downloader.last_error or "unknown error"
+                except Exception as e:
+                    # One track must not keep every later one from being tried.
+                    logger.error(f"Unexpected error for '{artist} - {title}': {e}", exc_info=True)
+                    success, blocked, error = False, False, f"{type(e).__name__}: {e}"
 
-            # One path for both modes: the dry-run flag reaches the downloader,
-            # whose own store decides whether the file is written, and the
-            # manager above decides whether the row is completed.
-            try:
-                success = self.downloader.download_track(artist, title, dry_run=dry_run)
-                blocked = not success and self.downloader.blocked
-                error = self.downloader.last_error or "unknown error"
-            except Exception as e:
-                # One track must not keep every later one from being tried.
-                logger.error(f"Unexpected error for '{artist} - {title}': {e}", exc_info=True)
-                success, blocked, error = False, False, f"{type(e).__name__}: {e}"
-
-            if success:
-                count_streak()
-                # Add to local library
-                state_writes.add_local_track(
-                    artist,
-                    title,
-                    recording_mbid=recording_mbid,
-                    file_path=self.downloader.last_downloaded_path,
-                    added_at=state_writes._now_iso()
-                )
-                track_manager.mark_tracked_track_completed(track_id=track_id)
-                logger.info(
-                    f"{'[DRY RUN] Would have completed' if dry_run else 'Fallback completed'}"
-                    f" for '{artist} - {title}'"
-                )
-            elif blocked:
-                # Every other track would fail the same way, and counting that
-                # would use up the attempts of the whole queue during one outage.
-                logger.error(
-                    "YouTube is refusing or unreachable; stopping this fallback run. "
-                    f"No attempt was counted. Last error: {error}"
-                )
-                postpone_streak()
-                break
-            else:
-                if streak and _error_kind(streak[-1][1]) != _error_kind(error):
+                if success:
                     count_streak()
-                streak.append((track_id, error))
-                if any(marker in error for marker in TRACK_ERRORS):
-                    count_streak()
-                elif len(streak) >= OUTAGE_AFTER:
-                    logger.error(
-                        f"The last {len(streak)} downloads failed with the same error; stopping "
-                        "this fallback run. No attempt was counted. If this goes on, update yt-dlp "
-                        f"(rebuild the image) and check the disk. Last error: {error}"
+                    # Add to local library
+                    state_writes.add_local_track(
+                        artist,
+                        title,
+                        recording_mbid=track["recording_mbid"],
+                        file_path=self.downloader.last_downloaded_path,
+                        added_at=state_writes._now_iso()
                     )
+                    track_manager.mark_tracked_track_completed(track_id=track_id)
+                    logger.info(
+                        f"{'[DRY RUN] Would have completed' if dry_run else 'Fallback completed'}"
+                        f" for '{artist} - {title}'"
+                    )
+                elif blocked:
+                    # Every other track would fail the same way, and counting that
+                    # would use up the attempts of the whole queue during one outage.
+                    logger.error(
+                        "YouTube is refusing or unreachable; stopping this fallback run. "
+                        f"No attempt was counted. Last error: {error}"
+                    )
+                    track_manager.release(track_id)
                     postpone_streak()
+                    claimed = None
                     break
-
-        count_streak()
-        logger.info("Fallback check completed")
+                else:
+                    if streak and _error_kind(streak[-1][1]) != _error_kind(error):
+                        count_streak()
+                    streak.append((track_id, error))
+                    if any(marker in error for marker in TRACK_ERRORS):
+                        count_streak()
+                    elif len(streak) >= OUTAGE_AFTER:
+                        logger.error(
+                            f"The last {len(streak)} downloads failed with the same error; stopping "
+                            "this fallback run. No attempt was counted. If this goes on, update yt-dlp "
+                            f"(rebuild the image) and check the disk. Last error: {error}"
+                        )
+                        postpone_streak()
+                        claimed = None
+                        break
+                claimed = None
+            count_streak()
+        except BaseException:
+            # Stopped halfway, by SIGTERM for one: nobody is working on these now.
+            for abandoned_id in [failed_id for failed_id, _ in streak] + ([claimed] if claimed else []):
+                track_manager.release(abandoned_id)
+            raise

@@ -7,18 +7,60 @@ Loads configuration from environment variables and optionally from a local .env 
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Callable, List, Optional, TypeVar
 
 from dotenv import load_dotenv
 
-# Load .env from the current working directory when the package is imported.
-load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
-
 logger = logging.getLogger(__name__)
+
+Number = TypeVar("Number", int, float)
+
+
+def _find_env_file() -> Optional[Path]:
+    """Find ``.env`` in the working directory, else in the checkout this runs from."""
+    for folder in (Path.cwd(), Path(__file__).resolve().parents[2]):
+        if (folder / ".env").is_file():
+            return folder / ".env"
+    return None
+
+
+# Loaded when the package is imported, because the settings below read it.
+_ENV_FILE = _find_env_file()
+if _ENV_FILE is not None:
+    load_dotenv(dotenv_path=_ENV_FILE, override=False)
+
+# What is wrong with the numbers. Reported by ``validate``, where there is a log
+# to report it in, and not as a traceback on import.
+_NUMBER_ERRORS: List[str] = []
+
+
+def _number(name: str, default: Number, parse: Callable[[str], Number]) -> Number:
+    """Read a number from the environment; note a value that is none."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return parse(raw)
+    except ValueError:
+        _NUMBER_ERRORS.append(f"{name} must be a number, not '{raw}'")
+        return default
+
+
+def _absolute(path: str) -> str:
+    """
+    Make a path independent of the folder Lyra is started from.
+
+    A relative path belongs to the ``.env`` that names it. Read against the
+    working directory, it gave every folder a database of its own.
+    """
+    base = _ENV_FILE.parent if _ENV_FILE is not None else Path.cwd()
+    return os.path.abspath(base / os.path.expanduser(path))
 
 
 class Config:
     """Application configuration loaded from environment variables."""
+
+    ENV_FILE: Optional[Path] = _ENV_FILE
 
     # ListenBrainz Configuration
     LISTENBRAINZ_USERNAME: Optional[str] = os.getenv("LISTENBRAINZ_USERNAME")
@@ -28,8 +70,8 @@ class Config:
     # Lidarr Configuration
     LIDARR_URL: str = os.getenv("LIDARR_URL", "http://localhost:8686").rstrip("/")
     LIDARR_API_KEY: Optional[str] = os.getenv("LIDARR_API_KEY")
-    QUALITY_PROFILE_ID: int = int(os.getenv("QUALITY_PROFILE_ID", "1"))
-    METADATA_PROFILE_ID: int = int(os.getenv("METADATA_PROFILE_ID", "1"))
+    QUALITY_PROFILE_ID: int = _number("QUALITY_PROFILE_ID", 1, int)
+    METADATA_PROFILE_ID: int = _number("METADATA_PROFILE_ID", 1, int)
     LIDARR_ROOT_FOLDER_PATH: str = os.getenv("LIDARR_ROOT_FOLDER_PATH", "/music")
 
     # Paths Configuration
@@ -38,7 +80,9 @@ class Config:
         "/mnt/Storage2/data/media/Music"
     )
     DOWNLOAD_PATH: str = os.getenv("DOWNLOAD_PATH", "/DATA/Downloads")
-    DB_PATH: str = os.getenv("DB_PATH", "music_automation.db")
+    DB_PATH: str = _absolute(os.getenv("DB_PATH") or "music_automation.db")
+    # Next to the database, which in a container is the volume that survives.
+    LOG_FILE: str = _absolute(os.getenv("LOG_FILE") or os.path.join(os.path.dirname(DB_PATH), "lyra.log"))
 
     @classmethod
     def parse_library_paths(cls, raw_paths: str) -> list[str]:
@@ -67,13 +111,14 @@ class Config:
         return cls.parse_library_paths(cls.LIBRARY_PATH)
 
     # Application Configuration
-    MAX_ARTISTS_PER_RUN: int = int(os.getenv("MAX_ARTISTS_PER_RUN", "5"))
-    FALLBACK_HOURS: int = int(os.getenv("FALLBACK_HOURS", "24"))
-    FALLBACK_MAX_ATTEMPTS: int = int(os.getenv("FALLBACK_MAX_ATTEMPTS", "5"))
+    MAX_ARTISTS_PER_RUN: int = _number("MAX_ARTISTS_PER_RUN", 5, int)
+    FALLBACK_HOURS: int = _number("FALLBACK_HOURS", 24, int)
+    FALLBACK_MAX_ATTEMPTS: int = _number("FALLBACK_MAX_ATTEMPTS", 5, int)
+    FALLBACK_MAX_PER_RUN: int = _number("FALLBACK_MAX_PER_RUN", 10, int)
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     
     # API Rate Limiting
-    API_RATE_LIMIT_DELAY: float = float(os.getenv("API_RATE_LIMIT_DELAY", "2"))
+    API_RATE_LIMIT_DELAY: float = _number("API_RATE_LIMIT_DELAY", 2.0, float)
 
     @classmethod
     def validate(cls) -> None:
@@ -81,8 +126,11 @@ class Config:
         Validate required configuration is present.
         
         Raises:
-            ValueError: If required environment variables are missing
+            ValueError: If required environment variables are missing or no numbers
         """
+        if _NUMBER_ERRORS:
+            raise ValueError("; ".join(_NUMBER_ERRORS))
+
         missing = []
         
         if not cls.LISTENBRAINZ_USERNAME:
@@ -110,6 +158,8 @@ class Config:
 
         Unlike :meth:`validate`, this never raises.
         """
+        for error in _NUMBER_ERRORS:
+            logger.warning(f"{error}; using the default")
         if not any(os.path.exists(path) for path in cls.library_paths()):
             logger.warning(
                 f"No configured library path exists ({cls.LIBRARY_PATH}); manual "

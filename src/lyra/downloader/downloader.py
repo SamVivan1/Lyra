@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -217,17 +218,6 @@ class Downloader:
         Returns:
             True if successfully downloaded or already exists
         """
-        dry_run = dry_run or self.dry_run
-        self.last_downloaded_path = None
-
-        if self._track_exists(artist, track):
-            logger.info(f"Track '{artist} - {track}' already exists. Skipping.")
-            return True
-
-        if dry_run:
-            logger.info(f"[DRY RUN] Would download: '{artist} - {track}'")
-            return True
-
         query = f"ytsearch1:{artist} {track} official audio"
         return self.download_manual(query, artist, track, dry_run=dry_run)
 
@@ -236,9 +226,10 @@ class Downloader:
         Get base yt-dlp command with cookies support if available.
         
         Returns:
-            List starting with yt-dlp and optional cookie paths
+            List starting with the yt-dlp module and optional cookie paths
         """
-        cmd = ["yt-dlp"]
+        # The module, not the script: that is found without the environment on PATH.
+        cmd = [sys.executable, "-m", "yt_dlp"]
         cookies_paths = ["/app/data/cookies.txt", "data/cookies.txt", "cookies.txt"]
         
         for cookies_path in cookies_paths:
@@ -259,7 +250,9 @@ class Downloader:
         Returns:
             Sanitized name
         """
-        return re.sub(r'[<>:"/\\|?*\n\r]+', '_', (name or '').strip())
+        safe = re.sub(r'[<>:"/\\|?*\n\r]+', '_', (name or '').strip())
+        # These three name a folder that exists already, maybe outside the library.
+        return "_" * max(len(safe), 1) if safe in ("", ".", "..") else safe
 
     def target_path(self, artist: str, title: str, album: Optional[str] = None) -> str:
         """
@@ -488,7 +481,11 @@ class Downloader:
 
             if on_progress is not None:
                 on_progress(DownloadProgress("tag"))
-            self.metadata_handler.apply_metadata(actual_path, artist, title, **tags)
+            # A file that takes no tags is most likely broken, and under YouTube's
+            # own tags a rescan would not know it for this track.
+            if not self.metadata_handler.apply_metadata(actual_path, artist, title, **tags):
+                self.last_error = "tagging failed"
+                return False
             os.replace(actual_path, final_path)
 
             self.last_downloaded_path = final_path
@@ -501,10 +498,6 @@ class Downloader:
         except subprocess.TimeoutExpired:
             self.last_error = f"yt-dlp timed out after {DOWNLOAD_TIMEOUT_S} s"
             logger.error(f"{self.last_error} for '{artist} - {title}'")
-            return False
-        except FileNotFoundError:
-            self.last_error = "yt-dlp not found. Please install: pip install yt-dlp"
-            logger.error(self.last_error)
             return False
 
     @staticmethod

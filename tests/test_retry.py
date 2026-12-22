@@ -71,18 +71,18 @@ def test_each_failure_doubles_the_wait_up_to_a_day(db, tracks, attempts_before, 
     row = _rows(db)[0]
     waited = datetime.fromisoformat(row["next_retry_at"]) - datetime.fromisoformat(row["last_attempt_at"])
     assert waited == timedelta(hours=hours)
-    assert (row["status"], row["attempts"], row["last_error"]) == ("NEW", attempts_before + 1, "no result")
+    assert (row["status"], row["attempts"], row["last_error"]) == ("QUEUED_FALLBACK", attempts_before + 1, "no result")
 
 
 def test_a_track_waits_out_its_backoff(db, tracks):
     tracks.record_failed_attempt(1, "no result", max_attempts=5)
-    assert [t["title"] for t in tracks.get_pending_tracked_tracks(hours=0)] == ["Second"]
+    assert [t["title"] for t in tracks.get_pending_tracked_tracks()] == ["Second"]
 
     past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
     with db.get_connection() as conn:
         conn.execute("UPDATE tracked_tracks SET next_retry_at = ? WHERE id = 1", (past,))
         conn.commit()
-    assert len(tracks.get_pending_tracked_tracks(hours=0)) == 2
+    assert len(tracks.get_pending_tracked_tracks()) == 2
 
 
 def test_the_last_attempt_ends_the_retries(db, tracks):
@@ -90,7 +90,7 @@ def test_the_last_attempt_ends_the_retries(db, tracks):
 
     row = _rows(db)[0]
     assert (row["status"], row["next_retry_at"]) == ("DEAD", None)
-    assert [t["title"] for t in tracks.get_pending_tracked_tracks(hours=0)] == ["Second"]
+    assert [t["title"] for t in tracks.get_pending_tracked_tracks()] == ["Second"]
 
 
 def test_a_dry_store_records_no_attempt(db, tracks):
@@ -129,7 +129,7 @@ def test_a_refusal_that_hits_every_track_stops_the_run_and_costs_no_attempt(
     _fallback(db, tmp_path)
 
     assert len(started) == 1
-    assert [(r["status"], r["attempts"]) for r in _rows(db)] == [("NEW", 0)] * 2
+    assert [(r["status"], r["attempts"]) for r in _rows(db)] == [("QUEUED_FALLBACK", 0)] * 2
 
 
 # ------------------------------------------------------------------- timeout

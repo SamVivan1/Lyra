@@ -1,7 +1,8 @@
 # Configuration
 
 Lyra is configured through environment variables and an optional `.env` file.
-The application loads `.env` from the current working directory when available.
+The application loads `.env` from the current working directory, else from the checkout it runs from.
+The startup log says which file was used.
 
 ## Required Variables
 
@@ -16,9 +17,13 @@ The application loads `.env` from the current working directory when available.
 - `LIBRARY_PATH`: One or more local music library paths used by Lyra.
   Separate multiple paths with `:`, `,`, `;`, `|`, or newlines.
 - `DOWNLOAD_PATH`: Download folder used by the fallback downloader.
-- `DB_PATH`: SQLite database path. Defaults to `music_automation.db`.
+- `DB_PATH`: SQLite database path. Defaults to `music_automation.db`. A relative path belongs to the folder of `.env`.
+- `LOG_FILE`: Log file. Defaults to `lyra.log` next to the database.
 - `MAX_ARTISTS_PER_RUN`: Maximum number of artists to add per session.
-- `FALLBACK_HOURS`: Hours to wait before fallback downloads are attempted.
+- `FALLBACK_HOURS`: How long a track may wait for an album Lidarr is downloading, or for an artist
+  Lidarr could not be given. Defaults to `24`; `0` never waits. A track Lidarr is not downloading
+  does not wait at all.
+- `FALLBACK_MAX_PER_RUN`: Most downloads tried in one run. Defaults to `10`.
 - `FALLBACK_MAX_ATTEMPTS`: Failed downloads after which a track is given up. Defaults to `5`.
   The wait between attempts doubles from 1 hour up to 24 hours.
 - `LOG_LEVEL`: Logging verbosity: `DEBUG`, `INFO`, `WARNING` or `ERROR`, in any case. Defaults to `INFO`.
@@ -41,6 +46,7 @@ DOWNLOAD_PATH=/DATA/Downloads
 MAX_ARTISTS_PER_RUN=5
 FALLBACK_HOURS=24
 FALLBACK_MAX_ATTEMPTS=5
+FALLBACK_MAX_PER_RUN=10
 DB_PATH=music_automation.db
 LOG_LEVEL=INFO
 API_RATE_LIMIT_DELAY=2
