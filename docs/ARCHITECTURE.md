@@ -34,7 +34,7 @@ Lyra is a self-hosted music automation system that synchronizes music recommenda
                       │ └─────────────┘ │
                       └─────────────────┘
                            │
-                           ▼ (24-hour polling)
+                           ▼ (what Lidarr does not bring)
                     ┌──────────────────┐
                     │ FallbackOrchestr │
                     │ (YouTube Fallback)
@@ -74,7 +74,7 @@ src/lyra/
 │   ├── __init__.py
 │   ├── downloader.py        # Core Downloader (yt-dlp wrapper)
 │   ├── metadata_handler.py  # MetadataHandler (ID3 tagging)
-│   └── fallback_orchestrator.py  # FallbackOrchestrator (24-hour logic)
+│   └── fallback_orchestrator.py  # FallbackOrchestrator (asks Lidarr, then downloads)
 │
 ├── orchestrator/            # Main application orchestration
 │   ├── __init__.py
@@ -126,7 +126,7 @@ CREATE UNIQUE INDEX ux_local_library_natural
 CREATE INDEX idx_local_library_artist ON local_library(artist);
 CREATE INDEX idx_local_library_mbid ON local_library(recording_mbid);
 
--- Recommended tracks pending fallback download (24-hour timer).
+-- Recommended tracks that still need a file.
 -- status is the retry state machine's state; NEW is the queue head, and the
 -- default is NEW so an INSERT that names no status is still read by the queue.
 CREATE TABLE tracked_tracks (
@@ -157,7 +157,7 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 **TrackStateManager** (`track_manager.py`):
 - Manages tracked_tracks table
 - Adds pending tracks for fallback
-- Retrieves tracks overdue for fallback (24-hour threshold)
+- Returns the tracks that still need a file, and claims one for a download
 - Marks completion by track_id, then artist + title, then MBID
 
 **LibraryScanner** (`library_scanner.py`):
@@ -192,7 +192,7 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 
 **LidarrClient** (`lidarr.py`):
 - Artist search and addition
-- Missing content monitoring
+- Tracks of the albums in the download queue
 - Configured with quality/metadata profile IDs
 
 ### 3. Downloader Layer (src/lyra/downloader/)
@@ -215,9 +215,9 @@ CREATE INDEX ix_tracked_queue ON tracked_tracks(status, next_retry_at);
 - Graceful tag initialization for various audio formats
 
 **FallbackOrchestrator** (`fallback_orchestrator.py`):
-- Checks pending tracks after 24-hour threshold
-- Verifies local existence
-- Downloads via YouTube if missing
+- Completes tracks that are in the local library
+- Lets tracks wait whose album Lidarr is downloading
+- Downloads the rest from YouTube
 - Updates local_library and marks tracked_tracks COMPLETED
 
 ### 4. Orchestrator Layer (src/lyra/orchestrator/)
